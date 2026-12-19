@@ -206,6 +206,15 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     Task<List<Guid>> GetChainIdsAsync(Guid? afterChainId, int take, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Deletes up to <paramref name="take"/> integrity records written under an algorithm version older
+    /// than <paramref name="algorithmVersion"/>, without loading them. Used only by the chain rebuild,
+    /// which re-creates a record for every event whose record it removes.
+    /// </summary>
+    /// <returns>The number of records deleted; 0 when none are left.</returns>
+    Task<int> DeleteBelowAlgorithmVersionAsync(int algorithmVersion, int take,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Streams integrity records for the given event IDs in chunks, without buffering the
     /// full result set. IDs are queried in batches to stay within relational parameter limits.
     /// Intended for archival and bulk export scenarios.

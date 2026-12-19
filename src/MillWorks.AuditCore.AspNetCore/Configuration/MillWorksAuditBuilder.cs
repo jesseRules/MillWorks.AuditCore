@@ -369,6 +369,7 @@ public sealed class MillWorksAuditBuilder
 
         Services.AddScoped<ITamperDetectionService>(static sp => sp.GetRequiredService<TamperDetectionService>());
         Services.AddScoped<IAuditEventIntegrityReadService>(static sp => sp.GetRequiredService<TamperDetectionService>());
+        Services.AddSingleton<IAuditIntegrityRebuildService, AuditIntegrityRebuildService>();
 
         // Batched integrity writes infrastructure. Hosted services self-gate on
         // EnableTamperDetection && EnableBatchedIntegrityWrites inside ExecuteAsync (#12).

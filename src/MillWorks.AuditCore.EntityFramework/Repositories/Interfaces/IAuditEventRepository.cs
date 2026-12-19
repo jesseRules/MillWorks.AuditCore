@@ -192,4 +192,14 @@ public interface IAuditEventRepository : IRepository<AuditEventEntity>
     IAsyncEnumerable<AuditEventEntity> StreamByDateAsync(
         System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>> predicate,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns one page of events whose integrity status says a record was written but that have no
+    /// integrity record, oldest first by (<c>InsertedDate</c>, <c>EventId</c>). Pass the last returned
+    /// event's values to continue; pass <c>null</c> for both to start. Events with no
+    /// <c>InsertedDate</c> are not returned.
+    /// </summary>
+    Task<List<AuditEventEntity>> GetChainedWithoutIntegrityPageAsync(
+        DateTimeOffset? afterInsertedDate, Guid? afterEventId, int take,
+        CancellationToken cancellationToken = default);
 }

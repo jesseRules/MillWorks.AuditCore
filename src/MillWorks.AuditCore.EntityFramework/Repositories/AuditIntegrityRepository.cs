@@ -511,4 +511,26 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             }
         }
     }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteBelowAlgorithmVersionAsync(int algorithmVersion, int take,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(take, 1);
+
+        // Two statements instead of DELETE TOP: the id list keeps the statement portable across providers.
+        var eventIds = await DbSet.AsNoTracking()
+            .Where(ai => ai.AlgorithmVersion < algorithmVersion)
+            .OrderBy(static ai => ai.ChainId)
+            .ThenBy(static ai => ai.SequenceNumber)
+            .Select(static ai => ai.EventId)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+        if (eventIds.Count == 0)
+            return 0;
+
+        return await DbSet
+            .Where(ai => eventIds.Contains(ai.EventId) && ai.AlgorithmVersion < algorithmVersion)
+            .ExecuteDeleteAsync(cancellationToken);
+    }
 }

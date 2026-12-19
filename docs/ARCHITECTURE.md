@@ -284,7 +284,7 @@ Each integrity record receives an application-assigned sequence number under its
 
 The current implementation does not store a separate persisted `ChainHash` column. Chain continuity is represented by each row's `PreviousEventHash` pointer to the prior row's `EventHash` in the same chain.
 
-Rows written before algorithm version 4 are not signed over a chain ID. The `AddAuditIntegrityChainId` migration places every existing row in the system chain with its sequence and links unchanged, and those rows keep verifying under the input of the version recorded on them. Such a row is valid only in the system chain. Signing keys are shared by all chains (`KeyScope.Global`); per-tenant signing keys are a separate piece of work.
+Rows written before algorithm version 4 are not signed over a chain ID. The `AddAuditIntegrityChainId` migration places every existing row in the system chain with its sequence and links unchanged, and those rows keep verifying under the input of the version recorded on them. Such a row is valid only in the system chain. A host operator who does not need the old chain can replace those rows with per-tenant chains by calling `IAuditIntegrityRebuildService.RebuildLegacyChainsAsync`: it removes them and re-chains their events under the current version, without changing the events. This discards the evidence that the old chain was intact, and the new rows carry the rebuild time. Signing keys are shared by all chains (`KeyScope.Global`); per-tenant signing keys are a separate piece of work.
 
 Performance note:
 

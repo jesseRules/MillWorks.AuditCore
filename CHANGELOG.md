@@ -1,3 +1,13 @@
+## 1.16.0-dev.2 — 2026-12-19 (not published)
+
+- Add `IAuditIntegrityRebuildService.RebuildLegacyChainsAsync`. It removes integrity records written before algorithm version 4, which all sit in the system chain, and writes a new record for each of their events in the chain the event's tenant owns. Audit events are not changed or deleted.
+- The rebuild discards the previous chain. New records are signed at rebuild time with the current key and carry the rebuild time as their trusted timestamp, so the first scans afterwards cover every rebuilt record. Evidence that the old chain was intact is lost; the host operator decides whether that is acceptable. The library does not authorize the caller.
+- It runs in batches, can run while events are being written, can be interrupted and run again, and does nothing once no old records and no unchained completed events remain. Records already written under version 4 are kept; older events are appended after them, so a chain is not in event-time order where the two meet.
+- Only events whose integrity status is Completed or Reconciled are re-chained. Events that never had a record are left to the normal integrity pipeline.
+- New repository methods `IAuditIntegrityRepository.DeleteBelowAlgorithmVersionAsync` and `IAuditEventRepository.GetChainedWithoutIntegrityPageAsync`.
+- No schema changes from dev.1.
+- Checked on 2026-12-19: 6 SQLite tests; on the port 1435 SQL Server, 2,400 events in three chains rebuilt in 1.2 s with batches of 500, every chain contiguous and valid, second run a no-op.
+
 ## 1.16.0-dev.1 — 2026-12-19 (not published)
 
 Per-tenant integrity chains (MW-AUDITCORE-057). Breaking for hosts that call the verification API.

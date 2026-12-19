@@ -333,4 +333,29 @@ public sealed class AuditEventRepository(AuditDbContext context)
             .OrderBy(static ae => ae.InsertedDate)
             .AsAsyncEnumerable();
     }
+
+    /// <inheritdoc />
+    public async Task<List<AuditEventEntity>> GetChainedWithoutIntegrityPageAsync(
+        DateTimeOffset? afterInsertedDate, Guid? afterEventId, int take,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(take, 1);
+
+        var query = DbSet.AsNoTracking()
+            .Where(static e => e.InsertedDate != null
+                               && (e.IntegrityStatus == Abstractions.Enums.IntegrityStatus.Completed
+                                   || e.IntegrityStatus == Abstractions.Enums.IntegrityStatus.Reconciled)
+                               && e.AuditIntegrity == null);
+        if (afterInsertedDate is { } date && afterEventId is { } id)
+        {
+            query = query.Where(e => e.InsertedDate > date
+                                     || (e.InsertedDate == date && e.EventId.CompareTo(id) > 0));
+        }
+
+        return await query
+            .OrderBy(static e => e.InsertedDate)
+            .ThenBy(static e => e.EventId)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
 }

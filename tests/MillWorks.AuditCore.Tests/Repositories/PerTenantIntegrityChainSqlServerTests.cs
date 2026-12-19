@@ -13,6 +13,9 @@ using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.EntityFramework.Data;
 using MillWorks.AuditCore.EntityFramework.Entities;
 using MillWorks.AuditCore.EntityFramework.Repositories;
+using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
+using MillWorks.AuditCore.Services.TamperDetection.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
 using MillWorks.AuditCore.Services.Interfaces;
 using MillWorks.AuditCore.Services.TamperDetection;
 using MillWorks.AuditCore.Tests.Helpers;
@@ -290,6 +293,65 @@ public sealed class PerTenantIntegrityChainSqlServerTests
             Assert.That(listed.Select(static c => c.ChainId),
                 Is.EquivalentTo(tenants.Select(static t => t!.Value).Append(AuditChainScope.SystemChainId)));
         });
+    }
+
+    [Test]
+    public async Task Rebuild_ReplacesRecordsFromTheOldLayout_WithOneValidChainPerTenant()
+    {
+        // 2,400 events sharing one timestamp, so paging depends on the database's own GUID order.
+        const int perChain = 800;
+        Guid tenantA = Guid.NewGuid();
+        Guid tenantB = Guid.NewGuid();
+        Guid?[] tenants = Enumerable.Range(0, perChain * 3)
+            .Select(i => (i % 3) switch { 0 => tenantA, 1 => tenantB, _ => (Guid?)null }).ToArray();
+        var events = await SeedEventsAsync(tenants);
+        await using (var seed = CreateContext())
+        {
+            await seed.AuditEvents.ExecuteUpdateAsync(static setters => setters.SetProperty(
+                static e => e.IntegrityStatus, MillWorks.AuditCore.Abstractions.Enums.IntegrityStatus.Completed));
+            seed.AuditIntegrity.AddRange(events.Select(static (e, i) => new AuditIntegrityEntity
+            {
+                EventId = e.EventId,
+                ChainId = AuditChainScope.SystemChainId,
+                SequenceNumber = i + 1,
+                EventHash = $"old-{i + 1}",
+                PreviousEventHash = i == 0 ? null : $"old-{i}",
+                HmacSignature = "old",
+                Checksum = "old",
+                TrustedTimestamp = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero),
+                AlgorithmVersion = 3
+            }));
+            await seed.SaveChangesAsync();
+        }
+
+        var services = new ServiceCollection();
+        services.AddScoped(_ => CreateContext());
+        services.AddScoped<IAuditEventRepository>(sp => new AuditEventRepository(sp.GetRequiredService<AuditDbContext>()));
+        services.AddScoped<IAuditIntegrityRepository>(sp => new AuditIntegrityRepository(sp.GetRequiredService<AuditDbContext>()));
+        services.AddScoped<ITamperDetectionService>(sp => CreateService(sp.GetRequiredService<AuditDbContext>()));
+        await using var provider = services.BuildServiceProvider();
+        var rebuild = new AuditIntegrityRebuildService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Options.Options.Create(
+                new MillWorks.AuditCore.Services.Database.Options.SecurityOptions { EnableTamperDetection = true }),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AuditIntegrityRebuildService>.Instance);
+
+        var stopwatch = Stopwatch.StartNew();
+        var result = await rebuild.RebuildLegacyChainsAsync(batchSize: 500);
+        stopwatch.Stop();
+        var again = await rebuild.RebuildLegacyChainsAsync(batchSize: 500);
+        TestContext.Out.WriteLine(
+            $"Rebuilt {result.EventsRechained} events in {stopwatch.ElapsedMilliseconds} ms (batch 500)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.LegacyRecordsRemoved, Is.EqualTo(perChain * 3));
+            Assert.That(result.EventsRechained, Is.EqualTo(perChain * 3));
+            Assert.That(result.ChainsWritten, Is.EqualTo(3));
+            Assert.That(again.LegacyRecordsRemoved + again.EventsRechained, Is.Zero);
+            Assert.That(_retryLogCount, Is.Zero);
+        });
+        await AssertEveryChainIsContiguousAndValidAsync(expectedChains: 3, expectedPerChain: perChain);
     }
 
     private async Task AssertEveryChainIsContiguousAndValidAsync(int expectedChains, int expectedPerChain)
