@@ -447,6 +447,11 @@ public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContext
         // AuditIntegrityEntity FK: Restrict delete to preserve tamper-evidence chain
         modelBuilder.Entity<AuditIntegrityEntity>(static entity =>
         {
+            // Filter date windows directly in sequence order before fetching full integrity rows.
+            entity.HasIndex(static e => e.SequenceNumber, "IX_AuditIntegrity_SequenceNumber")
+                .IsUnique()
+                .IncludeProperties(static e => e.TrustedTimestamp);
+
             entity.HasOne(static e => e.AuditEvent)
                 .WithOne(static e => e.AuditIntegrity)
                 .HasForeignKey<AuditIntegrityEntity>(static e => e.EventId)

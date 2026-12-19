@@ -1,0 +1,46 @@
+interval|62687|2026-12-04T11:30:00|2026-12-04T11:45:00|13|0.964|0.32984615384615384|25.076923076923077
+interval|62688|2026-12-04T11:30:00|2026-12-04T11:45:00|13|1.3017692307692308|0.40615384615384614|19.76923076923077
+interval|62687|2026-12-04T12:30:00|2026-12-04T12:45:00|14|1.923357142857143|0.885|24.5
+interval|62688|2026-12-04T12:30:00|2026-12-04T12:45:00|14|2.9229285714285718|1.2140714285714287|21.071428571428573
+target|61772|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_Claimable]
+target|61772|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_CreatedAt]
+target|61772|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_Status]
+target|61772|Clustered Index Insert|[AuditOutbox]|[PK_AuditOutbox]
+target|61772|Clustered Index Insert|[AuditOutbox]|[UX_AuditOutbox_IdempotencyKey]
+target|62634|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_Claimable]
+target|62634|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_CreatedAt]
+target|62634|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_Status]
+target|62634|Clustered Index Insert|[AuditOutbox]|[PK_AuditOutbox]
+target|62634|Clustered Index Insert|[AuditOutbox]|[UX_AuditOutbox_IdempotencyKey]
+target|62687|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_Claimable]
+target|62687|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_CreatedAt]
+target|62687|Clustered Index Insert|[AuditOutbox]|[IX_AuditOutbox_Status]
+target|62687|Clustered Index Insert|[AuditOutbox]|[PK_AuditOutbox]
+target|62687|Clustered Index Insert|[AuditOutbox]|[UX_AuditOutbox_IdempotencyKey]
+target|62688|Clustered Index Insert|[TemporalForecastArtifacts]|[IX_TemporalForecastArtifacts_ExecutionId_Kind]
+target|62688|Clustered Index Insert|[TemporalForecastArtifacts]|[IX_TemporalForecastArtifacts_OwnerKey_ScopeKind_SourceTenantId_CreatedAt]
+target|62688|Clustered Index Insert|[TemporalForecastArtifacts]|[PK_TemporalForecastArtifacts]
+shape|61772|204763|0x39EC4F2C056F870B|onId])
+OUTPUT INSERTED.[Status]
+VALUES (@p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p15, @p16, @p17, @p18, @p19, @p20)
+shape|62634|206065|0x39EC4F2C056F870B|UTPUT INSERTED.[Status]
+VALUES (@p91, @p92, @p93, @p94, @p95, @p96, @p97, @p98, @p99, @p100, @p101, @p102, @p103, @p104)
+shape|62687|206194|0x78DBC5BE1A897535|onId])
+OUTPUT INSERTED.[Status]
+VALUES (@p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p15, @p16, @p17, @p18, @p19, @p20)
+shape|62688|206195|0x2AEC60E8CC9451A2|owVersion]
+VALUES (@p21, @p22, @p23, @p24, @p25, @p26, @p27, @p28, @p29, @p30, @p31, @p32, @p33, @p34, @p35, @p36, @p37)
+aggregate|61772|2026-12-04 01:15:00.0000000 +00:00|2026-12-04 13:00:00.0000000 +00:00|8742|46|1.4860148707389613|0.34318199496682683|23.055593685655456
+aggregate|62634|2026-12-04 11:30:00.0000000 +00:00|2026-12-04 12:30:00.0000000 +00:00|61|2|1.421688524590164|0.38731147540983607|22.475409836065573
+aggregate|62687|2026-12-04 11:30:00.0000000 +00:00|2026-12-04 12:45:00.0000000 +00:00|27|2|1.4614444444444443|0.6177037037037036|24.77777777777778
+aggregate|62688|2026-12-04 11:30:00.0000000 +00:00|2026-12-04 12:45:00.0000000 +00:00|27|2|2.1423703703703705|0.8250740740740741|20.444444444444443
+payload_type|61772|envelope nvarchar(4000)
+payload_type|62634|envelope nvarchar(4000)
+payload_type|62687|envelope nvarchar(max)
+payload_type|62688|content nvarchar(4000)
+check|TemporalForecastArtifacts|CK_TemporalForecastArtifacts_SourceScope|([ScopeKind]=(1) AND [SourceTenantId] IS NULL OR [ScopeKind]=(2) AND [SourceTenantId] IS NOT NULL AND [SourceTenantId]<>'00000000-0000-0000-0000-000000000000')
+assert|CASE WHEN ([MillWorks].[decmodels].[TemporalForecastArtifacts].[ScopeKind]<>(1) OR [MillWorks].[decmodels].[TemporalForecastArtifacts].[SourceTenantId] IS NOT NULL) AND ([MillWorks].[decmodels].[TemporalForecastArtifacts].[ScopeKind]<>(2) OR [MillWorks].[decmodels].[TemporalForecastArtifacts].[SourceTenantId] IS NULL OR [MillWorks].[decmodels].[TemporalForecastArtifacts].[SourceTenantId]={guid'00000000-0000-0000-0000-000000000000'}) THEN (0) ELSE NULL END
+wait_capture|ON
+wait|62687|Buffer IO|23
+wait|62688|Buffer IO|36
+wait|62688|Memory|3

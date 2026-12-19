@@ -90,6 +90,29 @@ public class ArchiveRecordRepositoryTests
         Assert.That(results[0].ArchiveId, Is.EqualTo("a2"));
     }
 
+    [Test]
+    public async Task ScopedArchiveReadsUseTheSameUnambiguousOwnership()
+    {
+        var tenant = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        await SeedArchive("owned-older", createdAt: now.AddHours(-5), metadata: $$"""{ "TenantId": "{{tenant}}" }""");
+        await SeedArchive("owned-newer", createdAt: now.AddHours(-4), metadata: $$"""{"TenantId":"{{tenant}}"}""");
+        await SeedArchive("foreign", createdAt: now, metadata: $$"""{"TenantId":"{{other}}"}""");
+        await SeedArchive("unknown", createdAt: now);
+        await SeedArchive("invalid", createdAt: now, metadata: "{");
+        await SeedArchive("ambiguous", createdAt: now,
+            metadata: $$"""{"TenantId":"{{other}}","TenantId":"{{tenant}}"}""");
+
+        var list = await _repository.GetTenantArchivesAsync(tenant);
+        Assert.That(list.Select(static item => item.ArchiveId), Is.EqualTo(new[] { "owned-newer", "owned-older" }));
+        Assert.That(await _repository.GetTenantArchiveAsync(tenant, "owned-older"), Is.Not.Null);
+        foreach (var id in new[] { "foreign", "unknown", "invalid", "ambiguous", "missing" })
+            Assert.That(await _repository.GetTenantArchiveAsync(tenant, id), Is.Null, id);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.GetTenantArchivesAsync(Guid.Empty));
+    }
+
     #endregion
 
     #region GetByStatusAsync
@@ -308,7 +331,8 @@ public class ArchiveRecordRepositoryTests
         DateTimeOffset? createdAt = null,
         DateTimeOffset? dateRangeStart = null,
         DateTimeOffset? dateRangeEnd = null,
-        DateTimeOffset? lastVerifiedAt = null)
+        DateTimeOffset? lastVerifiedAt = null,
+        string? metadata = null)
     {
         var entity = new AuditArchiveRecordEntity
         {
@@ -322,7 +346,8 @@ public class ArchiveRecordRepositoryTests
             Hash = "abc123",
             Status = status,
             CreatedAt = createdAt ?? DateTimeOffset.UtcNow,
-            LastVerifiedAt = lastVerifiedAt
+            LastVerifiedAt = lastVerifiedAt,
+            Metadata = metadata
         };
         await _context.ArchiveRecords.AddAsync(entity);
         await _context.SaveChangesAsync();

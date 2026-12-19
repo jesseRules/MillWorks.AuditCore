@@ -8,6 +8,15 @@ namespace MillWorks.AuditCore.Abstractions.Dto;
 /// </summary>
 public sealed class ComplianceReport
 {
+    /// <summary>Authorized tenant, absent for unattributed platform evidence.</summary>
+    [JsonPropertyName("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    /// <summary>Number of unattributed events in this report only.</summary>
+    [JsonPropertyName("unattributed_events")]
+    public int UnattributedEvents { get; set; }
+
+
     /// <summary>
     /// The compliance standard this report is for.
     /// </summary>

@@ -4,32 +4,32 @@ using MillWorks.AuditCore.EntityFramework.Entities;
 namespace MillWorks.AuditCore.Services.Validators.Interfaces;
 
 /// <summary>
-/// Context for compliance validation with server-side aggregates.
+/// Context for compliance validation with window aggregates.
 /// </summary>
 public sealed record ComplianceValidationContext
 {
     /// <summary>
-    /// Sampled events for validators that need to inspect event content.
+    /// Projected events in the authorized window for content validation.
     /// </summary>
     public required List<AuditEventEntity> Events { get; init; }
 
     /// <summary>
-    /// Server-side oldest event date in the period (null if no events).
+    /// Oldest event date in the period (null if no events).
     /// </summary>
     public DateTimeOffset? OldestEventDate { get; init; }
 
     /// <summary>
-    /// Server-side newest event date in the period (null if no events).
+    /// Newest event date in the period (null if no events).
     /// </summary>
     public DateTimeOffset? NewestEventDate { get; init; }
 
     /// <summary>
-    /// Total event count in the date range (server-side).
+    /// Total event count in the date range.
     /// </summary>
     public int TotalEventCount { get; init; }
 
     /// <summary>
-    /// Count of events lacking integrity protection (server-side).
+    /// Count of events lacking integrity protection.
     /// </summary>
     public int UnprotectedEventCount { get; init; }
 
@@ -40,7 +40,7 @@ public sealed record ComplianceValidationContext
     public HashSet<ComplianceStandard> EnabledStandards { get; init; } = [];
 
     /// <summary>
-    /// Creates a context from an event list for testing. Computes aggregates from the events.
+    /// Creates a context from an event list. Computes aggregates from the events.
     /// </summary>
     public static ComplianceValidationContext FromEvents(List<AuditEventEntity> events)
     {
@@ -67,7 +67,7 @@ public interface IComplianceValidator
     ComplianceStandard Standard { get; }
 
     /// <summary>
-    /// Validates audit events against compliance standards using server-side aggregates.
+    /// Validates audit events against compliance standards using window aggregates.
     /// </summary>
     Task<List<AuditValidationResult>> ValidateAsync(ComplianceValidationContext context);
 

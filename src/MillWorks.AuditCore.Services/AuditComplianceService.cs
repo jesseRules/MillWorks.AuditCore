@@ -55,8 +55,10 @@ public sealed class AuditComplianceService : IAuditComplianceService
         ILogger<AuditComplianceService> logger,
         IConfiguration configuration,
         IOptions<ComplianceOptions> complianceOptions,
-        IAuditArchivalService? auditArchivalService = null)
+        IAuditArchivalService? auditArchivalService = null,
+        IComplianceScopeProvider? scopes = null)
     {
+        _scopes = scopes;
         _auditEventRepository = auditEventRepository;
         _auditArchivalService = auditArchivalService;
         _logger = logger;
@@ -94,40 +96,56 @@ public sealed class AuditComplianceService : IAuditComplianceService
             throw new NotSupportedException($"Compliance standard {standard} not supported");
         }
 
-        // Fetch server-side aggregates for accurate date range and integrity checks
-        var dateBoundaries = await _auditEventRepository.GetDateRangeBoundariesAsync(
-            startDate, endDate, cancellationToken);
-        var (totalEvents, unprotectedEvents) = await _auditEventRepository.GetIntegrityStatusCountsAsync(
-            startDate, endDate, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var scope = RequireScope();
+        var key = (scope, startDate, endDate);
+        var window = _window;
+        if (window is null || window.Key != key)
+            _window = window = new Window(key, await _auditEventRepository.ReadComplianceAsync(
+                scope, startDate, endDate, null, cancellationToken));
 
-        // Fetch a bounded sample for validators that need to inspect event content
-        var events = await _auditEventRepository.GetByDateRangeAsync(startDate, endDate,
-            maxResults: 5000, cancellationToken: cancellationToken);
-        var eventsList = events.ToList();
-
-        var context = new ComplianceValidationContext
-        {
-            Events = eventsList,
-            OldestEventDate = dateBoundaries?.OldestDate,
-            NewestEventDate = dateBoundaries?.NewestDate,
-            TotalEventCount = totalEvents,
-            UnprotectedEventCount = unprotectedEvents,
-            EnabledStandards = _complianceOptions.Standards.ToHashSet()
-        };
-
-        // Validate compliance using server-side aggregates
-        report.ValidationResults = await validator.ValidateAsync(context);
+        var evidence = window.Evidence;
+        report.TenantId = scope.TenantId;
+        report.UnattributedEvents = scope.TenantId is null ? evidence.Events.Count : 0;
+        report.ValidationResults = await ValidateAsync(validator, evidence);
         report.IsCompliant = report.ValidationResults.All(static r => r.Passed);
-
-        // Generate recommendations
         report.Recommendations = validator.GenerateRecommendations(report.ValidationResults);
-
-        // Statistics via server-side counts (no bulk loading)
-        report.Statistics = await GetComplianceStatisticsAsync(startDate, endDate,
-            cancellationToken: cancellationToken);
-
+        report.Statistics = Statistics(evidence);
         return report;
     }
+
+    // Scoped service, sequential execution. Retain at most one tenant/window.
+    private sealed record Window((ComplianceScope, DateTimeOffset, DateTimeOffset) Key, ComplianceEvidence Evidence);
+    private Window? _window;
+    private readonly IComplianceScopeProvider? _scopes;
+
+    private ComplianceScope RequireScope() => _scopes?.RequireScope()
+        ?? throw new UnauthorizedAccessException("Compliance evidence requires an authorized scope.");
+
+    private async Task<List<AuditValidationResult>> ValidateAsync(IComplianceValidator validator,
+        ComplianceEvidence evidence)
+    {
+        var context = ComplianceValidationContext.FromEvents(evidence.Events) with
+        {
+            UnprotectedEventCount = evidence.Unprotected,
+            EnabledStandards = _complianceOptions.Standards.ToHashSet()
+        };
+        var results = await validator.ValidateAsync(context);
+        if (context.TotalEventCount == 0 || results.Count == 0)
+            return [new AuditValidationResult
+            {
+                RuleName = "InsufficientEvidence", Passed = false,
+                Message = "No scoped events or applicable validation results."
+            }];
+        return results;
+    }
+
+    private static ComplianceStatistics Statistics(ComplianceEvidence evidence) => new()
+    {
+        TotalEvents = evidence.Events.Count, UserAccessEvents = evidence.Users,
+        DataModificationEvents = evidence.Updates, SecurityEvents = evidence.Security,
+        HighRiskEvents = evidence.Deletes
+    };
 
     /// <summary>
     /// Anonymizes user data in audit events for the specified user ID.
@@ -482,46 +500,8 @@ public sealed class AuditComplianceService : IAuditComplianceService
         IEnumerable<string>? eventTypes = null,
         CancellationToken cancellationToken = default)
     {
-        var eventTypesList = eventTypes?.ToList();
-
-        // Build base predicate for date range + optional event type filter
-        System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>> basePredicate =
-            eventTypesList is { Count: > 0 }
-                ? e => e.InsertedDate >= startDate && e.InsertedDate <= endDate
-                       && e.EventType != null && eventTypesList.Contains(e.EventType)
-                : e => e.InsertedDate >= startDate && e.InsertedDate <= endDate;
-
-        // All counts execute as server-side SQL queries
-        int totalEvents = await _auditEventRepository.CountAsync(basePredicate, cancellationToken);
-
-        int userAccessEvents = await _auditEventRepository.CountAsync(
-            e => e.InsertedDate >= startDate && e.InsertedDate <= endDate
-                 && e.EventType != null && e.EventType.Contains("User"),
-            cancellationToken);
-
-        int dataModificationEvents = await _auditEventRepository.CountAsync(
-            e => e.InsertedDate >= startDate && e.InsertedDate <= endDate
-                 && e.EventType != null && e.EventType.Contains("Update"),
-            cancellationToken);
-
-        int securityEvents = await _auditEventRepository.CountAsync(
-            e => e.InsertedDate >= startDate && e.InsertedDate <= endDate
-                 && e.EventType != null && e.EventType.Contains("Security"),
-            cancellationToken);
-
-        int highRiskEvents = await _auditEventRepository.CountAsync(
-            e => e.InsertedDate >= startDate && e.InsertedDate <= endDate
-                 && e.EventType != null && e.EventType.Contains("Delete"),
-            cancellationToken);
-
-        return new ComplianceStatistics
-        {
-            TotalEvents = totalEvents,
-            UserAccessEvents = userAccessEvents,
-            DataModificationEvents = dataModificationEvents,
-            SecurityEvents = securityEvents,
-            HighRiskEvents = highRiskEvents
-        };
+        return Statistics(await _auditEventRepository.ReadComplianceAsync(
+            RequireScope(), startDate, endDate, eventTypes?.ToArray(), cancellationToken));
     }
 
     /// <summary>
@@ -545,29 +525,9 @@ public sealed class AuditComplianceService : IAuditComplianceService
             throw new NotSupportedException($"Compliance standard {standard} not supported");
         }
 
-        var events = await _auditEventRepository.FindAsync(
-            e => e.EventType == eventType && e.InsertedDate >= startDate && e.InsertedDate <= endDate,
-            cancellationToken);
-        var eventsList = events.ToList();
-
-        // For event-type-specific validation, we use the filtered events
-        // Server-side aggregates are scoped to this filtered set
-        var dateBoundaries = await _auditEventRepository.GetDateRangeBoundariesAsync(
-            startDate, endDate, cancellationToken);
-        var (totalEvents, unprotectedEvents) = await _auditEventRepository.GetIntegrityStatusCountsAsync(
-            startDate, endDate, cancellationToken);
-
-        var context = new ComplianceValidationContext
-        {
-            Events = eventsList,
-            OldestEventDate = dateBoundaries?.OldestDate,
-            NewestEventDate = dateBoundaries?.NewestDate,
-            TotalEventCount = totalEvents,
-            UnprotectedEventCount = unprotectedEvents,
-            EnabledStandards = _complianceOptions.Standards.ToHashSet()
-        };
-
-        return await validator.ValidateAsync(context);
+        var evidence = await _auditEventRepository.ReadComplianceAsync(
+            RequireScope(), startDate, endDate, [eventType], cancellationToken);
+        return await ValidateAsync(validator, evidence);
     }
 
     /// <summary>

@@ -1,0 +1,223 @@
+{
+  "by_table": {
+    "receipt": {
+      "ms": 10.177999999999999,
+      "cpu_ms": 6.0,
+      "reads": 64
+    },
+    "outbox": {
+      "ms": 18.841,
+      "cpu_ms": 10.0,
+      "reads": 217
+    },
+    "artifact": {
+      "ms": 29.084,
+      "cpu_ms": 14.0,
+      "reads": 187
+    }
+  },
+  "fresh_commands": 134,
+  "replay_reads": 47,
+  "samples": [
+    {
+      "save": 1,
+      "inserts": {
+        "receipt": {
+          "ms": 1.755,
+          "cpu_ms": 2.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 6.51,
+          "cpu_ms": 4.0,
+          "reads": 22
+        },
+        "artifact": {
+          "ms": 4.652,
+          "cpu_ms": 3.0,
+          "reads": 18
+        }
+      },
+      "ef_ms": 20.3758,
+      "rpc_ms": 14.305,
+      "commit_ms": 3.3939589999999953,
+      "end_delta_ms": 14.031
+    },
+    {
+      "save": 2,
+      "inserts": {
+        "receipt": {
+          "ms": 1.599,
+          "cpu_ms": 1.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 1.398,
+          "cpu_ms": 1.0,
+          "reads": 23
+        },
+        "artifact": {
+          "ms": 8.436,
+          "cpu_ms": 3.0,
+          "reads": 33
+        }
+      },
+      "ef_ms": 17.5264,
+      "rpc_ms": 12.965,
+      "commit_ms": 8.077041999999892,
+      "end_delta_ms": 13.828999999999999
+    },
+    {
+      "save": 3,
+      "inserts": {
+        "receipt": {
+          "ms": 1.234,
+          "cpu_ms": 1.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 2.842,
+          "cpu_ms": 1.0,
+          "reads": 28
+        },
+        "artifact": {
+          "ms": 2.473,
+          "cpu_ms": 1.0,
+          "reads": 18
+        }
+      },
+      "ef_ms": 11.4035,
+      "rpc_ms": 7.586,
+      "commit_ms": 4.05904200000009,
+      "end_delta_ms": 13.216000000000001
+    },
+    {
+      "save": 4,
+      "inserts": {
+        "receipt": {
+          "ms": 1.674,
+          "cpu_ms": 1.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 2.079,
+          "cpu_ms": 1.0,
+          "reads": 26
+        },
+        "artifact": {
+          "ms": 5.002,
+          "cpu_ms": 1.0,
+          "reads": 17
+        }
+      },
+      "ef_ms": 14.45,
+      "rpc_ms": 10.001,
+      "commit_ms": 5.907582999999704,
+      "end_delta_ms": 13.846
+    },
+    {
+      "save": 5,
+      "inserts": {
+        "receipt": {
+          "ms": 1.524,
+          "cpu_ms": 0.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 1.519,
+          "cpu_ms": 1.0,
+          "reads": 23
+        },
+        "artifact": {
+          "ms": 1.756,
+          "cpu_ms": 1.0,
+          "reads": 25
+        }
+      },
+      "ef_ms": 8.4077,
+      "rpc_ms": 5.61,
+      "commit_ms": 1.9297080000001188,
+      "end_delta_ms": 13.405000000000001
+    },
+    {
+      "save": 6,
+      "inserts": {
+        "receipt": {
+          "ms": 0.507,
+          "cpu_ms": 0.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 0.766,
+          "cpu_ms": 1.0,
+          "reads": 25
+        },
+        "artifact": {
+          "ms": 1.182,
+          "cpu_ms": 1.0,
+          "reads": 18
+        }
+      },
+      "ef_ms": 4.7679,
+      "rpc_ms": 3.205,
+      "commit_ms": 1.6205839999997806,
+      "end_delta_ms": 13.037999999999998
+    },
+    {
+      "save": 7,
+      "inserts": {
+        "receipt": {
+          "ms": 0.603,
+          "cpu_ms": 1.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 1.897,
+          "cpu_ms": 0.0,
+          "reads": 46
+        },
+        "artifact": {
+          "ms": 1.327,
+          "cpu_ms": 1.0,
+          "reads": 9
+        }
+      },
+      "ef_ms": 15.4408,
+      "rpc_ms": 13.369,
+      "commit_ms": 2.2422080000001188,
+      "end_delta_ms": 13.122
+    },
+    {
+      "save": 8,
+      "inserts": {
+        "receipt": {
+          "ms": 1.282,
+          "cpu_ms": 0.0,
+          "reads": 8
+        },
+        "outbox": {
+          "ms": 1.83,
+          "cpu_ms": 1.0,
+          "reads": 24
+        },
+        "artifact": {
+          "ms": 4.256,
+          "cpu_ms": 3.0,
+          "reads": 49
+        }
+      },
+      "ef_ms": 24.4744,
+      "rpc_ms": 14.736,
+      "commit_ms": 3.2622910000000047,
+      "end_delta_ms": 13.504
+    }
+  ],
+  "totals": {
+    "ef_ms": 116.84649999999999,
+    "rpc_ms": 81.777,
+    "commit_ms": 30.492416999999705
+  },
+  "rpc_percent": 69.98669194199228,
+  "fresh_app": "app;dur=803.044",
+  "replay_app": "app;dur=98.959"
+}

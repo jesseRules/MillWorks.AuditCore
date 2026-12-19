@@ -1,0 +1,70 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using MillWorks.AuditCore.Abstractions.Interfaces;
+using MillWorks.AuditCore.EntityFramework.Options;
+using MillWorks.AuditCore.EntityFramework.Entities;
+using MillWorks.AuditCore.EntityFramework.Sinks;
+using MillWorks.AuditCore.Services.Sinks;
+using MillWorks.AuditCore.Tests.Helpers;
+
+namespace MillWorks.AuditCore.Tests.Identity;
+public sealed partial class EnvelopeIdentitySqlServerTests
+{
+    private sealed class KeyReadCounter : DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData data, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
+        {
+            if (command.CommandText.Contains("FROM [audit].[AuditOutbox]")) Count++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Test]
+    public async Task PairedWriterTiming()
+    {
+        var samples = new List<object>();
+        for (int pair = -2; pair < 12; pair++)
+        {
+            foreach (bool baseline in pair % 2 == 0 ? new[] { true, false } : new[] { false, true })
+            {
+                var probe = new KeyReadCounter();
+                var accessor = new ConsumerDbContextAccessor();
+                var config = Options.Create(new EntityFrameworkOptions());
+                IAuditOutboxWriter writer = baseline
+                    ? new BaselineOutboxWriter(accessor, config, NullLogger<BaselineOutboxWriter>.Instance)
+                    : new AuditOutboxWriter(accessor, config, NullLogger<AuditOutboxWriter>.Instance);
+                var sink = new TransactionalOutboxSink(writer, NullLogger<TransactionalOutboxSink>.Instance, TestAuditWriteAuthorization.Instance);
+                var envelopes = Enumerable.Range(0,8).Select(_ => Event()).ToArray();
+                double staging = 0;
+                var timer = Stopwatch.StartNew();
+                foreach (var envelope in envelopes)
+                {
+                    await using var db = Context(probe);
+                    await using var tx = await db.Database.BeginTransactionAsync();
+                    using (accessor.SetCurrent(db))
+                    {
+                        var start = Stopwatch.GetTimestamp();
+                        await sink.PublishBatchAsync([envelope]);
+                        staging += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    }
+                    await db.SaveChangesAsync();
+                    await tx.CommitAsync();
+                }
+                timer.Stop();
+                Assert.That(probe.Count, Is.EqualTo(baseline ? 16 : 8));
+                if (pair >= 0) samples.Add(new { pair, baseline, staging, elapsed = timer.Elapsed.TotalMilliseconds });
+            }
+        }
+        await using var verify = Context();
+        Assert.That(await verify.AuditOutbox.CountAsync(), Is.EqualTo(224));
+        Assert.That(await verify.Set<AuditEnvelopeIdentity>().CountAsync(), Is.EqualTo(224));
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), $"aud029-timing-{rcsi}.json"), JsonSerializer.Serialize(samples));
+    }
+}

@@ -1,3 +1,4 @@
+using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using MillWorks.AuditCore.EntityFramework.Data;
 using MillWorks.AuditCore.Tests.Helpers;
@@ -149,13 +150,33 @@ public class AuditEventRepositoryTests
 
     #endregion
 
-    #region GetByDateRangeAsync
+    [Test]
+    public async Task ReadComplianceAsync_ReturnsInclusiveExtremaAndEmptyWindow()
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        var end = start.AddDays(2);
+        foreach (var date in new[] { end, end.AddDays(1), start, start.AddDays(1), start.AddDays(-1) })
+        {
+            _context.AuditEvents.Add(new AuditEventEntity
+            {
+                EventId = Guid.NewGuid(), EventType = "Boundary", InsertedDate = date
+            });
+        }
+        await _context.SaveChangesAsync();
+
+        var bounds = await _repository.ReadComplianceAsync(ComplianceScope.Unattributed, start, end, null, default);
+        Assert.That(bounds.Events.Min(e => e.InsertedDate), Is.EqualTo(start));
+        Assert.That(bounds.Events.Max(e => e.InsertedDate), Is.EqualTo(end));
+        Assert.That((await _repository.ReadComplianceAsync(ComplianceScope.Unattributed, end.AddDays(2), end.AddDays(3), null, default)).Events, Is.Empty);
+    }
+
+    #region ReadComplianceAsync
 
     /// <summary>
     /// Verifies date range filtering is inclusive.
     /// </summary>
     [Test]
-    public async Task GetByDateRangeAsync_ReturnsEventsInRange()
+    public async Task ReadComplianceAsync_ReturnsEventsInRange()
     {
         // Arrange
         var now = DateTimeOffset.UtcNow;
@@ -166,7 +187,7 @@ public class AuditEventRepositoryTests
         await _context.SaveChangesAsync();
 
         // Act
-        var results = (await _repository.GetByDateRangeAsync(now.AddDays(-3), now)).ToList();
+        var results = (await _repository.ReadComplianceAsync(ComplianceScope.Unattributed, now.AddDays(-3), now, null, default)).Events;
 
         // Assert
         Assert.That(results, Has.Count.EqualTo(1));

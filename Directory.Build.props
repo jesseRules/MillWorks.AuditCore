@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <!-- Default version; synchronize any project-level Version overrides for coordinated releases. -->
-        <Version>1.15.4-dev.18</Version>
+        <Version>1.15.4-dev.25</Version>
         <AssemblyVersion>1.15.4.0</AssemblyVersion>
         <FileVersion>1.15.4.0</FileVersion>
 
@@ -19,7 +19,20 @@
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageTags>audit;logging;compliance;security;tamper-detection;efcore;aspnetcore</PackageTags>
-        <PackageReleaseNotes>v1.15.4-dev.18: updates dependencies and fixes nullable test predicates and deprecated NUnit test ordering. No schema changes from dev.17.
+        <PackageReleaseNotes>v1.15.4-dev.25: Scope compliance evidence to the authorized tenant or unattributed platform partition, reuse the complete projected window and capture authorized HTTP ownership. Requires host scope configuration. No schema changes from dev.24.
+
+v1.15.4-dev.24: Cover scheduled integrity scan timestamp filtering in the unique sequence index. Requires migration CoverAuditIntegrityScanTimestamp.
+v1.15.4-dev.23: opt-in request-correlated timing boundaries for EF audit preparation. No schema changes.
+
+v1.15.4-dev.22: removes one redundant key lookup per fresh mapped outbox publication while retaining receipt validation and atomic writes. No schema changes.
+
+v1.15.4-dev.21: adds read-only verification for an exact tenant-scoped audit event. No schema changes.
+
+v1.15.4-dev.20: restricts archive listing, validation, and restore selection to confirmed tenant ownership; tenant validation does not write archive state. No schema changes.
+
+v1.15.4-dev.19: fixes the EF query warning when computing compliance report date boundaries.
+
+v1.15.4-dev.18: updates dependencies and fixes nullable test predicates and deprecated NUnit test ordering. No schema changes from dev.17.
 
 v1.15.4-dev.17: gives in-flight and queued deferred request audits one shared shutdown grace period before cancellation, with DLQ recovery on timeout or an earlier host deadline. No schema changes from dev.16.
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MillWorks.AuditCore.Abstractions.Dto;
 using MillWorks.AuditCore.EntityFramework.Data;
@@ -24,6 +25,64 @@ public sealed class ArchiveRecordRepository(AuditDbContext context)
     {
         return await DbSet.AsNoTracking()
             .FirstOrDefaultAsync(ar => ar.ArchiveId == archiveId, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<AuditArchiveRecordEntity?> GetTenantArchiveAsync(Guid tenantId, string archiveId,
+        CancellationToken cancellationToken = default)
+    {
+        RequireTenant(tenantId);
+        var record = await GetByArchiveIdAsync(archiveId, cancellationToken);
+        return record is not null && IsOwnedByTenant(record.Metadata, tenantId) ? record : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<List<AuditArchiveRecordEntity>> GetTenantArchivesAsync(Guid tenantId,
+        CancellationToken cancellationToken = default)
+    {
+        RequireTenant(tenantId);
+        // Ownership is stored in JSON. Stream the ordered candidates and only retain matching records.
+        var candidates = DbSet.AsNoTracking().Where(static record => record.Metadata != null)
+            .OrderByDescending(static record => record.CreatedAt).ThenBy(static record => record.ArchiveId);
+        List<AuditArchiveRecordEntity> records = [];
+        await foreach (var record in candidates.AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            if (IsOwnedByTenant(record.Metadata, tenantId))
+                records.Add(record);
+        }
+
+        return records;
+    }
+
+    private static void RequireTenant(Guid tenantId)
+    {
+        if (tenantId == Guid.Empty)
+            throw new ArgumentException("Tenant is required.", nameof(tenantId));
+    }
+
+    private static bool IsOwnedByTenant(string? metadata, Guid tenantId)
+    {
+        if (metadata is null) return false;
+        try
+        {
+            using var json = JsonDocument.Parse(metadata);
+            if (json.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+
+            Guid? owner = null;
+            foreach (var property in json.RootElement.EnumerateObject())
+            {
+                if (!property.NameEquals("TenantId"))
+                    continue;
+                if (owner.HasValue || property.Value.ValueKind != JsonValueKind.String ||
+                    !property.Value.TryGetGuid(out var id))
+                    return false;
+                owner = id;
+            }
+
+            return owner == tenantId;
+        }
+        catch (JsonException) { return false; }
     }
 
     /// <summary>

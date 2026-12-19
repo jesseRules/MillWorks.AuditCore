@@ -7,6 +7,11 @@ namespace MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 /// </summary>
 public interface IAuditEventRepository : IRepository<AuditEventEntity>
 {
+    /// <summary>Collect one authorized window without payloads or sample truncation.</summary>
+    Task<ComplianceEvidence> ReadComplianceAsync(ComplianceScope scope, DateTimeOffset start,
+        DateTimeOffset end, string[]? types, CancellationToken ct);
+
+
     /// <summary>
     /// Gets audit events by event type.
     /// </summary>
@@ -46,17 +51,6 @@ public interface IAuditEventRepository : IRepository<AuditEventEntity>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
     Task<IEnumerable<AuditEventEntity>> GetByEntityAsync(string entityType, string entityId,
-        int maxResults = 1000, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Gets audit events within a date range.
-    /// </summary>
-    /// <param name="startDate"></param>
-    /// <param name="endDate"></param>
-    /// <param name="maxResults">Maximum number of results to return (safety limit)</param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    Task<IEnumerable<AuditEventEntity>> GetByDateRangeAsync(DateTimeOffset startDate, DateTimeOffset endDate,
         int maxResults = 1000, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -197,21 +191,5 @@ public interface IAuditEventRepository : IRepository<AuditEventEntity>
     /// </summary>
     IAsyncEnumerable<AuditEventEntity> StreamByDateAsync(
         System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>> predicate,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Gets date range boundaries for events in the specified period (server-side aggregation).
-    /// Returns null if no events exist in the range.
-    /// </summary>
-    Task<(DateTimeOffset? OldestDate, DateTimeOffset? NewestDate)?> GetDateRangeBoundariesAsync(
-        DateTimeOffset startDate, DateTimeOffset endDate,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Counts events in the date range that lack integrity protection (server-side).
-    /// Used for compliance integrity checks without materializing navigation properties.
-    /// </summary>
-    Task<(int TotalEvents, int UnprotectedEvents)> GetIntegrityStatusCountsAsync(
-        DateTimeOffset startDate, DateTimeOffset endDate,
         CancellationToken cancellationToken = default);
 }

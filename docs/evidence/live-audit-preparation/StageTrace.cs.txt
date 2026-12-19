@@ -1,0 +1,78 @@
+using System.Diagnostics.Tracing;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Diagnostics.NETCore.Client;
+using Microsoft.Diagnostics.Tracing;
+using Microsoft.Diagnostics.Tracing.EventPipe;
+
+var filter=File.ReadAllLines(args[1]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+var client=new DiagnosticsClient(int.Parse(args[0]));
+const string prefix = "Microsoft.EntityFrameworkCore.";
+var eventsToCollect = new[] { "Database.Command.CommandExecuting", "Database.Command.CommandExecuted", "Database.Transaction.TransactionStarting",
+    "Database.Transaction.TransactionStarted", "Database.Transaction.TransactionCommitting",
+    "Database.Transaction.TransactionCommitted", "Update.SaveChangesStarting", "Update.SaveChangesCompleted" };
+var specs = string.Join("\n", eventsToCollect.Select(name => "Microsoft.EntityFrameworkCore/" + prefix + name +
+    ":-trace=*Activity.TraceId" + (name.EndsWith("CommandExecuted") ? ";elapsed=Duration;sql=Command.CommandText" : name.EndsWith("CommandExecuting") ? ";sql=Command.CommandText" : "")));
+specs += "\n[AS]MillWorks.AuditCore:-trace=*Activity.TraceId";
+var provider=new EventPipeProvider("Microsoft-Diagnostics-DiagnosticSource",EventLevel.Verbose,2,
+    new Dictionary<string,string>{{"FilterAndPayloadSpecs",specs}});
+using var session=client.StartEventPipeSession(new[]{provider,new EventPipeProvider("MillWorks-AuditCore-Preparation",EventLevel.Informational)},false,16);
+using var source=new EventPipeEventSource(session.EventStream);
+var rows=new List<object>();
+int events=0,loss=0;
+source.Dynamic.All+=e=>{
+    if(e.ProviderName=="MillWorks-AuditCore-Preparation"){
+        if(e.EventName=="Boundary" && e.PayloadByName("traceId") is string id && filter.Contains(id))
+            rows.Add(new {trace=id,stage=e.PayloadByName("phase")?.ToString(),end=e.TimeStampRelativeMSec});
+        return;
+    }
+    if(e.EventName.Contains("Activity")) {
+        var keys=e.PayloadNames;
+        var src=keys.Contains("SourceName") ? e.PayloadByName("SourceName") : null;
+        var name=keys.Contains("ActivityName") ? e.PayloadByName("ActivityName") : null;
+        if(src?.ToString()=="MillWorks.AuditCore" && name?.ToString()=="outbox.write"){
+          string? id=null;
+          foreach(var obj in (Array)e.PayloadByName("Arguments")){
+            var v=(IDictionary<string,object>)obj;
+            if(v["Key"].ToString()=="trace")id=v["Value"]?.ToString();
+          }
+          if(id!=null && filter.Contains(id)){
+            rows.Add(new {trace=id,stage=e.EventName.Contains("Start")?"OutboxStart":"OutboxStop",end=e.TimeStampRelativeMSec});return;
+          }
+        }
+    }
+    string stage;
+    if ((int)e.ID == 11 || (int)e.ID == 12) {
+        if(e.PayloadByName("SourceName")?.ToString()!="MillWorks.AuditCore" || e.PayloadByName("ActivityName")?.ToString()!="outbox.write")return;
+        stage=(int)e.ID == 11 ? "OutboxStart" : "OutboxStop";
+    } else {
+        if(e.EventName!="Event")return;
+        string? name=e.PayloadByName("EventName")?.ToString();
+        if(name is null || !name.StartsWith(prefix))return;
+        stage=name[prefix.Length..];
+    }
+    events++;
+    var fields=(Array)e.PayloadByName("Arguments");
+    var map=new Dictionary<string,string>();
+    foreach(var x in fields)
+    {
+        var item=(IDictionary<string,object>)x;
+        map[(string)item["Key"]]=item["Value"]?.ToString()??"";
+    }
+    if(!map.TryGetValue("trace",out var trace) || !filter.Contains(trace))return;
+    if(stage=="Database.Command.CommandExecuting" && !map.GetValueOrDefault("sql","").Contains("FROM [audit].[AuditEnvelopeIdentities]"))return;
+    if(stage!="Database.Command.CommandExecuted"){
+        rows.Add(new {trace,stage,end=e.TimeStampRelativeMSec}); return;
+    }
+    var text=map.GetValueOrDefault("sql","");
+    var tables=Regex.Matches(text,@"(?:FROM|JOIN|INTO|UPDATE|MERGE)\s+(\[\w+\]\.\[\w+\])",RegexOptions.IgnoreCase)
+        .Select(m=>m.Groups[1].Value).Distinct().ToArray();
+    rows.Add(new {trace,stage,end=e.TimeStampRelativeMSec,locked=text.Contains("UPDLOCK",StringComparison.OrdinalIgnoreCase),ms=TimeSpan.Parse(map["elapsed"],CultureInfo.InvariantCulture).TotalMilliseconds,tables,
+        write=Regex.IsMatch(text,@"\b(INSERT|UPDATE|DELETE|MERGE)\s+",RegexOptions.IgnoreCase)});
+};
+var reader=Task.Run(()=>source.Process());
+Console.WriteLine("READY"); Console.Out.Flush();
+await Console.In.ReadLineAsync();
+session.Stop(); await reader; loss=source.EventsLost;
+File.WriteAllText(args[2],JsonSerializer.Serialize(new {events,loss,rows}));

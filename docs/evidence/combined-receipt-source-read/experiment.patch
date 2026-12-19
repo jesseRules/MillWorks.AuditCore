@@ -1,0 +1,154 @@
+--- a/src/MillWorks.AuditCore.Services/Sinks/Identity/AuditIdentityLedger.cs
++++ b/src/MillWorks.AuditCore.Services/Sinks/Identity/AuditIdentityLedger.cs
+@@ -9,6 +9,8 @@
+ /// A unique database key arbitrates competing reservations; staging is never durable success.</summary>
+ internal static class AuditIdentityLedger
+ {
++    internal static bool Combined { get; set; } = true;
++
+     internal static Guid LogicalId(AuditEnvelope e) => e.Kind == Abstractions.Enums.AuditEnvelopeKind.ExplicitEvent
+         ? e.ExplicitEventId!.Value : e.EnvelopeId;
+ 
+@@ -19,22 +21,45 @@
+         var set = db.Set<AuditEnvelopeIdentity>();
+         var ids = envelopes.Select(LogicalId).Distinct().ToArray();
+         var known = new Dictionary<Guid, AuditEnvelopeIdentity>();
+-        foreach (var chunk in ids.Chunk(500))
+-            foreach (var receipt in await set.AsNoTracking().Where(x => x.Channel == channel && chunk.Contains(x.LogicalId)).ToListAsync(ct))
+-                known.Add(receipt.LogicalId, receipt);
++        var sourceIds = new HashSet<Guid>();
++        if (Combined && channel == "outbox")
++        {
++            foreach (var chunk in ids.Chunk(500))
++            {
++                var receipts = set.AsNoTracking().Where(x => x.Channel == channel && chunk.Contains(x.LogicalId))
++                    .Select(x => new { x.LogicalId, Receipt = true, x.Kind, x.TenantId, x.ContentVersion, x.Fingerprint });
++                var keys = db.Set<AuditOutboxEntity>().Where(x => chunk.Contains(x.IdempotencyKey))
++                    .Select(x => new { LogicalId = x.IdempotencyKey, Receipt = false,
++                        Kind = (MillWorks.AuditCore.Abstractions.Enums.AuditEnvelopeKind)0,
++                        TenantId = (Guid?)null, ContentVersion = 0, Fingerprint = "" });
++                foreach (var row in await receipts.Concat(keys).ToListAsync(ct))
++                {
++                    if (row.Receipt)
++                        known.Add(row.LogicalId, new AuditEnvelopeIdentity { LogicalId = row.LogicalId,
++                            Kind = row.Kind, TenantId = row.TenantId, ContentVersion = row.ContentVersion,
++                            Fingerprint = row.Fingerprint });
++                    else sourceIds.Add(row.LogicalId);
++                }
++            }
++        }
++        else
++        {
++            foreach (var chunk in ids.Chunk(500))
++                foreach (var receipt in await set.AsNoTracking().Where(x => x.Channel == channel && chunk.Contains(x.LogicalId)).ToListAsync(ct))
++                    known.Add(receipt.LogicalId, receipt);
++            foreach (var chunk in ids.Chunk(500))
++            {
++                var present = channel switch
++                {
++                    "event" => await db.Set<AuditEventEntity>().AsNoTracking().Where(x => chunk.Contains(x.EventId)).Select(x => x.EventId).ToListAsync(ct),
++                    "entity" => await db.Set<AuditLogEntity>().AsNoTracking().Where(x => x.EnvelopeId.HasValue && chunk.Contains(x.EnvelopeId.Value)).Select(x => x.EnvelopeId!.Value).ToListAsync(ct),
++                    "outbox" => await db.Set<AuditOutboxEntity>().AsNoTracking().Where(x => chunk.Contains(x.IdempotencyKey)).Select(x => x.IdempotencyKey).ToListAsync(ct),
++                    _ => throw new ArgumentException("Unknown identity channel.", nameof(channel))
++                };
++                sourceIds.UnionWith(present);
++            }
++        }
+         var durableReceiptIds = known.Keys.ToHashSet();
+-        var sourceIds = new HashSet<Guid>();
+-        foreach (var chunk in ids.Chunk(500))
+-        {
+-            var present = channel switch
+-            {
+-                "event" => await db.Set<AuditEventEntity>().AsNoTracking().Where(x => chunk.Contains(x.EventId)).Select(x => x.EventId).ToListAsync(ct),
+-                "entity" => await db.Set<AuditLogEntity>().AsNoTracking().Where(x => x.EnvelopeId.HasValue && chunk.Contains(x.EnvelopeId.Value)).Select(x => x.EnvelopeId!.Value).ToListAsync(ct),
+-                "outbox" => await db.Set<AuditOutboxEntity>().AsNoTracking().Where(x => chunk.Contains(x.IdempotencyKey)).Select(x => x.IdempotencyKey).ToListAsync(ct),
+-                _ => throw new ArgumentException("Unknown identity channel.", nameof(channel))
+-            };
+-            sourceIds.UnionWith(present);
+-        }
+         // At READ COMMITTED/RCSI a winner can commit its receipt + source after our
+         // first receipt read. Recheck only that ambiguous set before classifying it
+         // as historical data. Evidence is never inferred from source existence alone.
+--- /dev/null
++++ b/tests/MillWorks.AuditCore.Tests/Identity/CombinedExperiment.cs
+@@ -0,0 +1,79 @@
++using System.Data.Common;
++using System.Diagnostics;
++using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore.Diagnostics;
++using MillWorks.AuditCore.Abstractions.Models;
++using MillWorks.AuditCore.EntityFramework.Entities;
++using MillWorks.AuditCore.Services.Sinks.Identity;
++
++namespace MillWorks.AuditCore.Tests.Identity;
++
++public sealed partial class EnvelopeIdentitySqlServerTests
++{
++    private sealed class ReadCount : DbCommandInterceptor
++    {
++        public int Count { get; set; }
++        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
++            CommandEventData data, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
++        {
++            Count++;
++            return base.ReaderExecutingAsync(command, data, result, ct);
++        }
++    }
++
++    [Test]
++    public async Task CombinedPairedReads()
++    {
++        var count = new ReadCount();
++        await using var db = Context(count);
++        await db.Database.OpenConnectionAsync();
++        try
++        {
++            for (var pair = -2; pair < 20; pair++)
++            {
++                var item = Event();
++                foreach (var candidate in new[] { pair % 2 == 0, pair % 2 != 0 })
++                {
++                    AuditIdentityLedger.Combined = candidate;
++                    count.Count = 0;
++                    var clock = Stopwatch.StartNew();
++                    var durable = await AuditIdentityLedger.StageAsync(db, "outbox", [item], default);
++                    clock.Stop();
++                    Assert.That(durable, Is.Empty);
++                    Assert.That(count.Count, Is.EqualTo(candidate ? 1 : 2));
++                    Assert.That(db.ChangeTracker.Entries<AuditEnvelopeIdentity>().Count(), Is.EqualTo(1));
++                    db.ChangeTracker.Clear();
++                    if (pair >= 0)
++                        TestContext.Out.WriteLine($"PAIR {rcsi} {pair} {candidate} {clock.Elapsed.TotalMilliseconds:F6}");
++                }
++            }
++        }
++        finally { AuditIdentityLedger.Combined = true; }
++    }
++
++    [TestCase(false)]
++    [TestCase(true)]
++    public async Task CombinedMixedChunkAndStaged(bool candidate)
++    {
++        AuditIdentityLedger.Combined = candidate;
++        try
++        {
++            var existing = Event();
++            await Outbox(false, [existing]);
++            var inputs = Enumerable.Range(0, 500).Select(_ => Event()).Append(existing).ToArray();
++            var count = new ReadCount();
++            await using var db = Context(count);
++            var durable = await AuditIdentityLedger.StageAsync(db, "outbox", inputs, default);
++            Assert.That(durable, Is.EquivalentTo(new[]{AuditIdentityLedger.LogicalId(existing)}));
++            Assert.That(count.Count, Is.EqualTo(candidate ? 2 : 4));
++            Assert.That(db.ChangeTracker.Entries<AuditEnvelopeIdentity>().Count(), Is.EqualTo(500));
++            await AuditIdentityLedger.StageAsync(db, "outbox", inputs, default);
++            Assert.That(db.ChangeTracker.Entries<AuditEnvelopeIdentity>().Count(), Is.EqualTo(500));
++            var altered = inputs[0] with { AdditionalData = "changed" };
++            var error = await Assert.ThrowsAsync<AuditIdentityConflictException>(async () =>
++                await AuditIdentityLedger.StageAsync(db, "outbox", [altered], default));
++            Assert.That(error!.Unverified, Is.False);
++        }
++        finally { AuditIdentityLedger.Combined = true; }
++    }
++}

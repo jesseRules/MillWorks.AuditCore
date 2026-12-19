@@ -349,7 +349,7 @@ public sealed class MillWorksAuditBuilder
         // Tamper detection service. Registered unconditionally; SecurityOptions.EnableTamperDetection
         // drives routing in consumers (AuditLogger, AuditArchivalService). The RSA-PSS signer is only
         // resolved (and its key backend only built) when digital signatures are enabled.
-        Services.AddScoped<ITamperDetectionService>(static sp =>
+        Services.AddScoped<TamperDetectionService>(static sp =>
         {
             var auditOptions = sp.GetRequiredService<IOptions<AuditOptions>>().Value;
             var signatureSigner = auditOptions.EnableDigitalSignatures
@@ -366,6 +366,9 @@ public sealed class MillWorksAuditBuilder
                 signatureSigner,
                 sp.GetService<TimeProvider>());
         });
+
+        Services.AddScoped<ITamperDetectionService>(static sp => sp.GetRequiredService<TamperDetectionService>());
+        Services.AddScoped<IAuditEventIntegrityReadService>(static sp => sp.GetRequiredService<TamperDetectionService>());
 
         // Batched integrity writes infrastructure. Hosted services self-gate on
         // EnableTamperDetection && EnableBatchedIntegrityWrites inside ExecuteAsync (#12).

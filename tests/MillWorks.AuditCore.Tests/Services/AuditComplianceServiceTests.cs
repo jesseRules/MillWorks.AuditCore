@@ -104,7 +104,8 @@ public class AuditComplianceServiceTests
             _mockLogger.Object,
             _configuration,
             _mockComplianceOptions.Object,
-            _mockAuditArchivalService.Object);
+            _mockAuditArchivalService.Object,
+            Mock.Of<IComplianceScopeProvider>(x => x.RequireScope() == ComplianceScope.Unattributed));
     }
 
     /// <summary>
@@ -135,15 +136,8 @@ public class AuditComplianceServiceTests
         };
 
         _mockAuditEventRepository
-            .Setup(x => x.GetByDateRangeAsync(startDate, endDate, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
-
-        // Statistics are now computed via server-side CountAsync
-        _mockAuditEventRepository
-            .Setup(static x => x.CountAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(2);
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 0, 0, 0, 0, 0));
 
         // Act
         var result = await _complianceService.GenerateComplianceReportAsync(
@@ -187,8 +181,8 @@ public class AuditComplianceServiceTests
         };
 
         _mockAuditEventRepository
-            .Setup(x => x.GetByDateRangeAsync(startDate, endDate, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 0, 0, 0, 0, 0));
 
         // Act
         var result = await _complianceService.GenerateComplianceReportAsync(
@@ -257,27 +251,8 @@ public class AuditComplianceServiceTests
         };
 
         _mockAuditEventRepository
-            .Setup(x => x.GetByDateRangeAsync(startDate, endDate, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
-
-        // Statistics are now computed via server-side CountAsync
-        _mockAuditEventRepository
-            .Setup(static x => x.CountAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(3);
-
-        // Integrity status: all events have integrity protection (3 total, 0 unprotected)
-        _mockAuditEventRepository
-            .Setup(x => x.GetIntegrityStatusCountsAsync(startDate, endDate, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((3, 0));
-
-        // Date boundaries for retention checking (tuple: OldestDate, NewestDate)
-        _mockAuditEventRepository
-            .Setup(x => x.GetDateRangeBoundariesAsync(startDate, endDate, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((
-                OldestDate: events.Min(e => e.InsertedDate) ?? DateTimeOffset.UtcNow.AddDays(-10),
-                NewestDate: events.Max(e => e.InsertedDate) ?? DateTimeOffset.UtcNow));
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 0, 0, 0, 0, 0));
 
         // Act
         var result = await _complianceService.GenerateComplianceReportAsync(
@@ -310,15 +285,8 @@ public class AuditComplianceServiceTests
         var events = new List<AuditEventEntity>();
 
         _mockAuditEventRepository
-            .Setup(x => x.GetByDateRangeAsync(startDate, endDate, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
-
-        // Statistics are now computed via server-side CountAsync
-        _mockAuditEventRepository
-            .Setup(static x => x.CountAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(0);
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 0, 0, 0, 0, 0));
 
         // Act
         var result = await _complianceService.GenerateComplianceReportAsync(
@@ -357,8 +325,8 @@ public class AuditComplianceServiceTests
         };
 
         _mockAuditEventRepository
-            .Setup(x => x.GetByDateRangeAsync(startDate, endDate, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 0, 0, 0, 0, 0));
 
         // Act
         var result = await _complianceService.GenerateComplianceReportAsync(
@@ -395,8 +363,8 @@ public class AuditComplianceServiceTests
         };
 
         _mockAuditEventRepository
-            .Setup(x => x.GetByDateRangeAsync(startDate, endDate, It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 0, 0, 0, 0, 0));
 
         // Act
         var result = await _complianceService.GenerateComplianceReportAsync(
@@ -783,25 +751,9 @@ public class AuditComplianceServiceTests
         var startDate = DateTimeOffset.UtcNow.AddDays(-30);
         var endDate = DateTimeOffset.UtcNow;
 
-        // CountAsync is called 5 times with different predicates (total, User, Update, Security, Delete)
-        var callCount = 0;
         _mockAuditEventRepository
-            .Setup(static x => x.CountAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() =>
-            {
-                callCount++;
-                return callCount switch
-                {
-                    1 => 4, // TotalEvents
-                    2 => 2, // UserAccessEvents (contains "User")
-                    3 => 1, // DataModificationEvents (contains "Update")
-                    4 => 1, // SecurityEvents (contains "Security")
-                    5 => 1, // HighRiskEvents (contains "Delete")
-                    _ => 0
-                };
-            });
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence([new(), new(), new(), new()], 0, 2, 1, 1, 1));
 
         // Act
         var result = await _complianceService.GetComplianceStatisticsAsync(startDate, endDate);
@@ -826,17 +778,9 @@ public class AuditComplianceServiceTests
         var endDate = DateTimeOffset.UtcNow;
         var eventTypes = new List<string> { "User.Login", "User.Logout" };
 
-        // First CountAsync call is for TotalEvents (with event type filter), returns 2
-        var callCount = 0;
         _mockAuditEventRepository
-            .Setup(static x => x.CountAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() =>
-            {
-                callCount++;
-                return callCount == 1 ? 2 : 1; // 2 total, 1 for each category
-            });
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, eventTypes.ToArray(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence([new(), new()], 0, 2, 1, 1, 1));
 
         // Act
         var result = await _complianceService.GetComplianceStatisticsAsync(startDate, endDate, eventTypes);
@@ -868,10 +812,8 @@ public class AuditComplianceServiceTests
         };
 
         _mockAuditEventRepository
-            .Setup(static x => x.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(events);
+            .Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed, startDate, endDate, new[] { eventType }, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ComplianceEvidence(events, 1, 1, 0, 0, 0));
 
         // Act
         var result = await _complianceService.ValidateEventTypeComplianceAsync(

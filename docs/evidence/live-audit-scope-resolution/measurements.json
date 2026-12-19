@@ -1,0 +1,206 @@
+[
+  {
+    "panel": 1,
+    "inserts": [
+      {
+        "scope_prefix": 0.01229200000000219,
+        "sink": 4.692000000000007,
+        "accessor_suffix": 0.011499999999955435,
+        "di_events": 279,
+        "concrete_sink": 4.669667000000004
+      },
+      {
+        "scope_prefix": 0.012583000000063294,
+        "sink": 4.5005840000000035,
+        "accessor_suffix": 0.008832999999981439,
+        "di_events": 279,
+        "concrete_sink": 4.477959000000055
+      },
+      {
+        "scope_prefix": 0.00908300000003237,
+        "sink": 4.29870799999992,
+        "accessor_suffix": 0.008625000000051841,
+        "di_events": 279,
+        "concrete_sink": 4.279707999999914
+      },
+      {
+        "scope_prefix": 0.011666999999988548,
+        "sink": 4.397000000000048,
+        "accessor_suffix": 0.009374999999977263,
+        "di_events": 279,
+        "concrete_sink": 4.375541999999996
+      },
+      {
+        "scope_prefix": 0.00858400000004167,
+        "sink": 5.68429100000003,
+        "accessor_suffix": 0.010333999999943444,
+        "di_events": 279,
+        "concrete_sink": 5.666500000000042
+      },
+      {
+        "scope_prefix": 0.010207999999920503,
+        "sink": 4.393916999999988,
+        "accessor_suffix": 0.008833000000095126,
+        "di_events": 279,
+        "concrete_sink": 4.373917000000006
+      },
+      {
+        "scope_prefix": 0.01087500000005548,
+        "sink": 4.397874999999999,
+        "accessor_suffix": 0.009290999999961969,
+        "di_events": 279,
+        "concrete_sink": 4.378625000000056
+      },
+      {
+        "scope_prefix": 0.009583999999904336,
+        "sink": 4.417957999999999,
+        "accessor_suffix": 0.007542000000057669,
+        "di_events": 279,
+        "concrete_sink": 4.397791999999981
+      }
+    ],
+    "sums": {
+      "scope_prefix": 0.08487600000000839,
+      "sink": 36.782332999999994,
+      "accessor_suffix": 0.07433300000002419,
+      "di_events": 2232,
+      "concrete_sink": 36.619710000000055
+    }
+  },
+  {
+    "panel": 2,
+    "inserts": [
+      {
+        "scope_prefix": 0.011374999999986812,
+        "sink": 4.255291999999997,
+        "accessor_suffix": 0.008332999999993262,
+        "di_events": 279,
+        "concrete_sink": 4.235749999999996
+      },
+      {
+        "scope_prefix": 0.010041999999998552,
+        "sink": 4.42391600000002,
+        "accessor_suffix": 0.007541999999943982,
+        "di_events": 279,
+        "concrete_sink": 4.402458000000024
+      },
+      {
+        "scope_prefix": 0.00979199999994762,
+        "sink": 4.510083000000009,
+        "accessor_suffix": 0.011124999999992724,
+        "di_events": 279,
+        "concrete_sink": 4.490790999999945
+      },
+      {
+        "scope_prefix": 0.011167000000000371,
+        "sink": 4.3204999999999245,
+        "accessor_suffix": 0.008332999999993262,
+        "di_events": 279,
+        "concrete_sink": 4.299374999999941
+      },
+      {
+        "scope_prefix": 0.008958000000006905,
+        "sink": 4.157708000000071,
+        "accessor_suffix": 0.007334000000014385,
+        "di_events": 279,
+        "concrete_sink": 4.139250000000061
+      },
+      {
+        "scope_prefix": 0.010625000000004547,
+        "sink": 4.292083000000048,
+        "accessor_suffix": 0.00770799999997962,
+        "di_events": 279,
+        "concrete_sink": 4.270667000000003
+      },
+      {
+        "scope_prefix": 0.009291999999959444,
+        "sink": 4.355042000000026,
+        "accessor_suffix": 0.011166000000002896,
+        "di_events": 279,
+        "concrete_sink": 4.337625000000003
+      },
+      {
+        "scope_prefix": 0.009041000000024724,
+        "sink": 5.135999999999967,
+        "accessor_suffix": 0.007499999999936335,
+        "di_events": 279,
+        "concrete_sink": 5.11754099999996
+      }
+    ],
+    "sums": {
+      "scope_prefix": 0.08029199999992898,
+      "sink": 35.45062400000006,
+      "accessor_suffix": 0.06904099999985647,
+      "di_events": 2232,
+      "concrete_sink": 35.29345699999993
+    }
+  },
+  {
+    "panel": 3,
+    "inserts": [
+      {
+        "scope_prefix": 0.011750000000006366,
+        "sink": 4.852999999999952,
+        "accessor_suffix": 0.011708999999996195,
+        "di_events": 279,
+        "concrete_sink": 4.831583000000023
+      },
+      {
+        "scope_prefix": 0.011333000000036009,
+        "sink": 4.316582999999923,
+        "accessor_suffix": 0.008417000000008557,
+        "di_events": 279,
+        "concrete_sink": 4.288707999999929
+      },
+      {
+        "scope_prefix": 0.00975000000005366,
+        "sink": 4.47666700000002,
+        "accessor_suffix": 0.009457999999995081,
+        "di_events": 279,
+        "concrete_sink": 4.457416999999964
+      },
+      {
+        "scope_prefix": 0.008874999999989086,
+        "sink": 4.328083000000106,
+        "accessor_suffix": 0.008249999999975444,
+        "di_events": 279,
+        "concrete_sink": 4.30925000000002
+      },
+      {
+        "scope_prefix": 0.013000000000033651,
+        "sink": 4.616582999999991,
+        "accessor_suffix": 0.009374999999977263,
+        "di_events": 279,
+        "concrete_sink": 4.591832999999951
+      },
+      {
+        "scope_prefix": 0.017333000000007814,
+        "sink": 4.402708999999959,
+        "accessor_suffix": 0.008000000000038199,
+        "di_events": 279,
+        "concrete_sink": 4.383833999999979
+      },
+      {
+        "scope_prefix": 0.00825000000008913,
+        "sink": 5.139166999999929,
+        "accessor_suffix": 0.008790999999973792,
+        "di_events": 279,
+        "concrete_sink": 5.1204589999999826
+      },
+      {
+        "scope_prefix": 0.011832999999910498,
+        "sink": 4.45433300000002,
+        "accessor_suffix": 0.008874999999989086,
+        "di_events": 279,
+        "concrete_sink": 4.432249999999954
+      }
+    ],
+    "sums": {
+      "scope_prefix": 0.09212400000012622,
+      "sink": 36.5871249999999,
+      "accessor_suffix": 0.07287499999995362,
+      "di_events": 2232,
+      "concrete_sink": 36.4153339999998
+    }
+  }
+]

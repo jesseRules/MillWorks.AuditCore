@@ -1,0 +1,258 @@
+{
+  "by_table": {
+    "receipt": {
+      "ms": 3.692,
+      "cpu_ms": 2.0,
+      "reads": 64,
+      "physical": 9
+    },
+    "outbox": {
+      "ms": 7.879,
+      "cpu_ms": 5.0,
+      "reads": 398,
+      "physical": 25
+    },
+    "artifact": {
+      "ms": 4.984999999999999,
+      "cpu_ms": 4.0,
+      "reads": 202,
+      "physical": 18
+    }
+  },
+  "fresh_commands": 134,
+  "replay_reads": 47,
+  "samples": [
+    {
+      "save": 1,
+      "inserts": {
+        "receipt": {
+          "ms": 0.55,
+          "cpu_ms": 0.0,
+          "reads": 8,
+          "physical": 1
+        },
+        "outbox": {
+          "ms": 1.036,
+          "cpu_ms": 1.0,
+          "reads": 23,
+          "physical": 3
+        },
+        "artifact": {
+          "ms": 0.833,
+          "cpu_ms": 0.0,
+          "reads": 18,
+          "physical": 3
+        }
+      },
+      "ef_ms": 4.7442,
+      "rpc_ms": 3.159,
+      "rpc_physical": 7,
+      "commit_ms": 1.0204169999999522,
+      "end_delta_ms": 8.463999999999999
+    },
+    {
+      "save": 2,
+      "inserts": {
+        "receipt": {
+          "ms": 0.339,
+          "cpu_ms": 1.0,
+          "reads": 8,
+          "physical": 1
+        },
+        "outbox": {
+          "ms": 1.079,
+          "cpu_ms": 0.0,
+          "reads": 28,
+          "physical": 4
+        },
+        "artifact": {
+          "ms": 0.473,
+          "cpu_ms": 1.0,
+          "reads": 18,
+          "physical": 2
+        }
+      },
+      "ef_ms": 3.8932,
+      "rpc_ms": 2.573,
+      "rpc_physical": 7,
+      "commit_ms": 1.1754999999999427,
+      "end_delta_ms": 8.052
+    },
+    {
+      "save": 3,
+      "inserts": {
+        "receipt": {
+          "ms": 0.741,
+          "cpu_ms": 0.0,
+          "reads": 8,
+          "physical": 2
+        },
+        "outbox": {
+          "ms": 0.843,
+          "cpu_ms": 0.0,
+          "reads": 71,
+          "physical": 3
+        },
+        "artifact": {
+          "ms": 0.581,
+          "cpu_ms": 1.0,
+          "reads": 18,
+          "physical": 3
+        }
+      },
+      "ef_ms": 4.1834,
+      "rpc_ms": 2.841,
+      "rpc_physical": 8,
+      "commit_ms": 1.2596670000000358,
+      "end_delta_ms": 8.256
+    },
+    {
+      "save": 4,
+      "inserts": {
+        "receipt": {
+          "ms": 0.632,
+          "cpu_ms": 0.0,
+          "reads": 8,
+          "physical": 2
+        },
+        "outbox": {
+          "ms": 0.891,
+          "cpu_ms": 1.0,
+          "reads": 36,
+          "physical": 3
+        },
+        "artifact": {
+          "ms": 1.001,
+          "cpu_ms": 1.0,
+          "reads": 24,
+          "physical": 3
+        }
+      },
+      "ef_ms": 4.6843,
+      "rpc_ms": 3.231,
+      "rpc_physical": 8,
+      "commit_ms": 1.339083999999957,
+      "end_delta_ms": 8.165000000000001
+    },
+    {
+      "save": 5,
+      "inserts": {
+        "receipt": {
+          "ms": 0.428,
+          "cpu_ms": 0.0,
+          "reads": 8,
+          "physical": 1
+        },
+        "outbox": {
+          "ms": 0.952,
+          "cpu_ms": 1.0,
+          "reads": 93,
+          "physical": 3
+        },
+        "artifact": {
+          "ms": 0.696,
+          "cpu_ms": 0.0,
+          "reads": 17,
+          "physical": 3
+        }
+      },
+      "ef_ms": 4.4634,
+      "rpc_ms": 2.807,
+      "rpc_physical": 7,
+      "commit_ms": 1.5555000000000518,
+      "end_delta_ms": 8.296
+    },
+    {
+      "save": 6,
+      "inserts": {
+        "receipt": {
+          "ms": 0.083,
+          "cpu_ms": 0.0,
+          "reads": 8,
+          "physical": 0
+        },
+        "outbox": {
+          "ms": 0.814,
+          "cpu_ms": 1.0,
+          "reads": 44,
+          "physical": 2
+        },
+        "artifact": {
+          "ms": 0.82,
+          "cpu_ms": 0.0,
+          "reads": 18,
+          "physical": 3
+        }
+      },
+      "ef_ms": 3.8506,
+      "rpc_ms": 2.408,
+      "rpc_physical": 5,
+      "commit_ms": 1.5394170000000713,
+      "end_delta_ms": 7.9559999999999995
+    },
+    {
+      "save": 7,
+      "inserts": {
+        "receipt": {
+          "ms": 0.416,
+          "cpu_ms": 1.0,
+          "reads": 8,
+          "physical": 1
+        },
+        "outbox": {
+          "ms": 1.426,
+          "cpu_ms": 0.0,
+          "reads": 28,
+          "physical": 4
+        },
+        "artifact": {
+          "ms": 0.373,
+          "cpu_ms": 1.0,
+          "reads": 18,
+          "physical": 1
+        }
+      },
+      "ef_ms": 4.1642,
+      "rpc_ms": 2.972,
+      "rpc_physical": 6,
+      "commit_ms": 1.3444999999999254,
+      "end_delta_ms": 8.657
+    },
+    {
+      "save": 8,
+      "inserts": {
+        "receipt": {
+          "ms": 0.503,
+          "cpu_ms": 0.0,
+          "reads": 8,
+          "physical": 1
+        },
+        "outbox": {
+          "ms": 0.838,
+          "cpu_ms": 1.0,
+          "reads": 75,
+          "physical": 3
+        },
+        "artifact": {
+          "ms": 0.208,
+          "cpu_ms": 0.0,
+          "reads": 71,
+          "physical": 0
+        }
+      },
+      "ef_ms": 5.4522,
+      "rpc_ms": 2.232,
+      "rpc_physical": 4,
+      "commit_ms": 1.149291000000062,
+      "end_delta_ms": 7.83
+    }
+  ],
+  "totals": {
+    "ef_ms": 35.435500000000005,
+    "rpc_ms": 22.223,
+    "commit_ms": 10.383375999999998
+  },
+  "rpc_percent": 62.7139450551001,
+  "fresh_app": "app;dur=229.658",
+  "replay_app": "app;dur=60.955"
+}

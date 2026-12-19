@@ -427,4 +427,27 @@ public class AuditContextMiddlewareTests
 
         Assert.That(_auditContext.CorrelationId, Is.Null);
     }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RequestOwnership_OnlyUsesPostAuthorizationFeatureEvenOnFailure(bool authorized)
+    {
+        var owner = Guid.NewGuid();
+        _httpContext.Request.Path = "/api/orders";
+        _httpContext.Request.Method = "POST";
+        _httpContext.Request.Headers["X-Tenant-Id"] = Guid.NewGuid().ToString();
+        AuditEvent? dispatched = null;
+        _mockRequestAuditDispatcher
+            .Setup(x => x.DispatchAsync(It.IsAny<AuditEvent>(), It.IsAny<CancellationToken>()))
+            .Callback((AuditEvent evt, CancellationToken _) => dispatched = evt)
+            .Returns(ValueTask.CompletedTask);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _middleware.InvokeAsync(_httpContext, ctx =>
+        {
+            if (authorized) ctx.Features.Set(new AuthorizedAuditTenant(owner));
+            throw new InvalidOperationException("fixture");
+        }));
+        Assert.That(dispatched, Is.Not.Null);
+        Assert.That(dispatched!.CustomFields.TryGetValue("TenantId", out var value), Is.EqualTo(authorized));
+        if (authorized) Assert.That(value, Is.EqualTo(owner));
+    }
 }

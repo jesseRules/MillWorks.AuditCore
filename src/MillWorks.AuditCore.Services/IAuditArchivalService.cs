@@ -44,6 +44,14 @@ public interface IAuditArchivalService
     /// <returns></returns>
     Task<List<ArchiveMetadata>> GetArchivesAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Gets archive metadata belonging to the specified tenant.</summary>
+    Task<List<ArchiveMetadata>> GetTenantArchivesAsync(Guid tenantId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Checks an owned archive without changing its status; returns null when it is unavailable to the tenant.</summary>
+    Task<bool?> ValidateTenantArchiveAsync(Guid tenantId, string archiveId,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Validates the integrity of an archived audit event by its archive ID.
     /// </summary>

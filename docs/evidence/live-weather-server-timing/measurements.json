@@ -1,0 +1,70 @@
+{
+  "fresh_commands": 137,
+  "replay_reads": 47,
+  "samples": [
+    {
+      "save": 1,
+      "ef_ms": 14.9057,
+      "rpc_ms": 13.173,
+      "commit_ms": 1.7930410000001302,
+      "end_delta_ms": 0.451
+    },
+    {
+      "save": 2,
+      "ef_ms": 8.5238,
+      "rpc_ms": 6.643,
+      "commit_ms": 1.9470000000001164,
+      "end_delta_ms": 0.647
+    },
+    {
+      "save": 3,
+      "ef_ms": 6.2492,
+      "rpc_ms": 4.055,
+      "commit_ms": 2.529708000000028,
+      "end_delta_ms": 0.382
+    },
+    {
+      "save": 4,
+      "ef_ms": 6.9769,
+      "rpc_ms": 4.745,
+      "commit_ms": 2.4518339999999625,
+      "end_delta_ms": 1.105
+    },
+    {
+      "save": 5,
+      "ef_ms": 4.5742,
+      "rpc_ms": 2.795,
+      "commit_ms": 1.3286669999999958,
+      "end_delta_ms": 0.889
+    },
+    {
+      "save": 6,
+      "ef_ms": 4.8948,
+      "rpc_ms": 3.173,
+      "commit_ms": 1.8609169999999722,
+      "end_delta_ms": 0.745
+    },
+    {
+      "save": 7,
+      "ef_ms": 10.714,
+      "rpc_ms": 9.34,
+      "commit_ms": 1.6670839999999316,
+      "end_delta_ms": 0.45899999999999996
+    },
+    {
+      "save": 8,
+      "ef_ms": 11.0703,
+      "rpc_ms": 8.488,
+      "commit_ms": 3.3904999999999745,
+      "end_delta_ms": 1.196
+    }
+  ],
+  "totals": {
+    "ef_ms": 67.9089,
+    "rpc_ms": 52.412,
+    "commit_ms": 16.96875100000011
+  },
+  "rpc_percent": 77.17986891261675,
+  "fresh_app": "app;dur=531.474",
+  "replay_app": "app;dur=76.405"
+}

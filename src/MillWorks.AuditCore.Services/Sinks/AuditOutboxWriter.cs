@@ -152,27 +152,11 @@ internal sealed partial class AuditOutboxWriter(
         var durable = await Identity.AuditIdentityLedger.StageAsync(consumerCtx, "outbox", envelopes, cancellationToken);
         var createdAt = DateTimeOffset.UtcNow;
         var set = consumerCtx.Set<AuditOutboxEntity>();
-        var candidateKeys = rows
-            .Select(static r => r.idempotencyKey)
-            .Distinct()
-            .ToList();
-
         var duplicateKeys = consumerCtx.ChangeTracker
             .Entries<AuditOutboxEntity>()
             .Where(static e => e.State is not EntityState.Detached and not EntityState.Deleted)
             .Select(static e => e.Entity.IdempotencyKey)
             .ToHashSet();
-
-        if (candidateKeys.Count > 0)
-        {
-            var persistedKeys = await set
-                .AsNoTracking()
-                .Where(e => candidateKeys.Contains(e.IdempotencyKey))
-                .Select(static e => e.IdempotencyKey)
-                .ToListAsync(cancellationToken);
-
-            duplicateKeys.UnionWith(persistedKeys);
-        }
 
         duplicateKeys.UnionWith(durable);
         var stagedKeys = new HashSet<Guid>();

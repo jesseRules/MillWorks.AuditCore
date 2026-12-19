@@ -1,0 +1,103 @@
+global using System;
+global using System.IO;
+global using System.Linq;
+global using System.Collections.Generic;
+global using System.Threading;
+global using System.Threading.Tasks;
+using System.Data.Common;
+using System.Text;
+using System.Text.Json;
+using System.Security.Cryptography;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using MillWorks.Api.Infrastructure.Audit;
+using MillWorks.AuditCore.EntityFramework.Data;
+using MillWorks.AuditCore.Abstractions.Interfaces;
+using MillWorks.AuditCore.Abstractions.Dto;
+using MillWorks.AuditCore.EntityFramework.Interceptors;
+using MillWorks.AuditCore.EntityFramework.Sinks;
+using MillWorks.AuditCore.EntityFramework.Entities;
+using MillWorks.AuditCore.EntityFramework.Options;
+using MillWorks.AuditCore.Services.Sinks;
+using MillWorks.DecisionModels.Data;
+using MillWorks.DecisionModels.Composition;
+using MillWorks.DecisionModels.Models.Entities;
+using MillWorks.DecisionModels.Repositories;
+using MillWorks.Identity.Services.DataGovernance;
+
+var builder=new SqlConnectionStringBuilder{DataSource="127.0.0.1,1435",InitialCatalog="master",UserID="sa",Password=Environment.GetEnvironmentVariable("AUD035_SQL"),TrustServerCertificate=true};
+await using var admin=new SqlConnection(builder.ConnectionString);
+await admin.OpenAsync();
+var name="Audit035_"+Guid.NewGuid().ToString("N");
+async Task Sql(string sql){await using var c=admin.CreateCommand();c.CommandText=sql;await c.ExecuteNonQueryAsync();}
+await Sql($"CREATE DATABASE [{name}]");
+try {
+builder.InitialCatalog=name;
+var tenant=new MillWorks.Abstractions.Identity.TenantAccessor();tenant.SetTenantId(Guid.NewGuid());
+var scope=new TemporalForecastScope("decisionmodels.synthetic-fixture",TemporalForecastScopeKind.Tenant,tenant.TenantId);
+var actor=Guid.NewGuid();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP384);
+var resource=new MillWorksAuditResourceIdentityPolicy();
+var services=new ServiceCollection();
+services.AddScoped<IConsumerDbContextAccessor,ConsumerDbContextAccessor>();
+services.AddScoped<IAuditSink>(sp=>{
+ var acc=sp.GetRequiredService<IConsumerDbContextAccessor>();
+ var auth=new MillWorksAuditWriteAuthorization(null!,null!,null!,new AuditProducerAuthorization(null!,null!,acc,null!),acc,[resource],NullLogger<MillWorksAuditWriteAuthorization>.Instance);
+ return new TransactionalOutboxSink(new AuditOutboxWriter(acc,Options.Create(new EntityFrameworkOptions()),NullLogger<AuditOutboxWriter>.Instance),NullLogger<TransactionalOutboxSink>.Instance,auth);
+});
+using var provider=services.BuildServiceProvider();
+var audit=new AuditSaveChangesInterceptor(NullLogger<AuditSaveChangesInterceptor>.Instance,failureMode:AuditFailureMode.FailClosedAlways,scopeFactory:provider.GetRequiredService<IServiceScopeFactory>(),sensitivityPolicies:[new IdentityPiiAuditSensitivityPolicy(),new DiagramSourceAuditSensitivityPolicy()],resourceIdentityPolicies:[resource],subjectIdentityPolicies:[new IdentityAuditSubjectIdentityPolicy()]);
+var measure=new Commands();var commits=new Commits();
+var options=new DbContextOptionsBuilder<DecisionModelsDbContext>().UseSqlServer(builder.ConnectionString).UseExternalAuditTransactionalOutbox().AddInterceptors(audit,measure,commits).Options;
+await using(var init=new DecisionModelsDbContext(options,tenant)){
+ using var owned=new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>().UseSqlServer(builder.ConnectionString).Options);
+ var ddl=owned.Database.GenerateCreateScript()+"\nGO\n"+init.Database.GenerateCreateScript();
+ foreach(var batch in System.Text.RegularExpressions.Regex.Split(ddl,@"(?m)^GO\s*$")){
+ var s=batch.Trim();if(s.StartsWith("IF SCHEMA_ID") || ((s.StartsWith("CREATE TABLE") || s.StartsWith("CREATE INDEX") || s.StartsWith("CREATE UNIQUE INDEX")) && new[]{"[decmodels].[TemporalForecastArtifacts]","[audit].[AuditOutbox]","[audit].[AuditEnvelopeIdentities]"}.Any(s.Contains))) await init.Database.ExecuteSqlRawAsync(s);
+ }
+}
+double[] factors=[0.5,1,2];int[][] orders=[[0,1,2],[1,2,0],[2,0,1],[2,1,0],[1,0,2],[0,2,1]];
+var sizes=JsonSerializer.Deserialize<string[][]>(File.ReadAllText(args[0]))![0];
+for(int block=-1; block<12; block++){
+ foreach(var level in orders[(block+6)%6]){
+ var ids=new List<Guid>();var sequence=new List<object>();
+ foreach(var shape in sizes){
+ var fields=shape.Split('|');var target=(int)(int.Parse(fields[2])*factors[level]/2);var id=Guid.NewGuid();
+ string Json(string pad)=>JsonSerializer.Serialize(new {ExecutionId=id,Kind=fields[1],Body=pad});
+ var content=Json(new string('x',target-Json("").Length));var bytes=Encoding.UTF8.GetBytes(content);
+ var row=new TemporalForecastArtifactEntity{ExecutionId=id,Kind=fields[1],ScopeKind=scope.Kind,SourceTenantId=scope.TenantId,OwnerKey=scope.OwnerKey,CreatedById=actor,CreatedAt=DateTimeOffset.UtcNow,ContentJson=content,ContentDigest=Convert.ToHexStringLower(SHA256.HashData(bytes)),Signature=Convert.ToBase64String(key.SignData(bytes,HashAlgorithmName.SHA384))};
+ await using var db=new DecisionModelsDbContext(options,tenant);
+ measure.Reset();commits.Values.Clear();
+ if(await new TemporalForecastArtifactRepository(db).InsertAsync(row,scope)!=null || measure.Writes!=1 || measure.Receipts!=1 || measure.Sources!=1 || commits.Values.Count!=1) throw new Exception($"Unexpected write path {measure.Writes}/{measure.Receipts}/{measure.Sources}/{commits.Values.Count}");
+ ids.Add(row.Id);sequence.Add(new{kind=row.Kind,contentBytes=target*2,boundBytes=measure.Bytes,writeMs=measure.Ms,commitMs=commits.Values.Single()});
+ }
+ await using var verify=new DecisionModelsDbContext(options,tenant);
+ var saved=await verify.TemporalForecastArtifacts.AsNoTracking().Where(x=>ids.Contains(x.Id)).ToListAsync();
+ if(saved.Count!=8 || saved.Any(r=>Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(r.ContentJson)))!=r.ContentDigest || !key.VerifyData(Encoding.UTF8.GetBytes(r.ContentJson),Convert.FromBase64String(r.Signature),HashAlgorithmName.SHA384)))throw new Exception("Signature verification");
+ var durable=await verify.Set<AuditOutboxEntity>().AsNoTracking().OrderByDescending(x=>x.CreatedAt).Take(8).ToArrayAsync();
+ var evidence=await verify.Set<AuditEnvelopeIdentity>().AsNoTracking().Where(x=>x.Channel=="outbox" && durable.Select(r=>r.IdempotencyKey).ToArray().Contains(x.LogicalId)).ToListAsync();
+ if(evidence.Count!=8 || ids.Any(id=>!durable.Any(x=>JsonDocument.Parse(x.EnvelopeJson).RootElement.GetProperty("entityId").GetGuid()==id)))throw new Exception("Audit linkage");
+ if(block>=0)Console.WriteLine(JsonSerializer.Serialize(new{block,scale=factors[level],sequence}));
+ }
+}
+}finally{SqlConnection.ClearAllPools();await Sql($"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}]");}
+sealed class Commits:DbTransactionInterceptor{
+ public List<double> Values=new();
+ public override Task TransactionCommittedAsync(DbTransaction tx,TransactionEndEventData e,CancellationToken ct=default){Values.Add(e.Duration.TotalMilliseconds);return Task.CompletedTask;}
+}
+sealed class Commands:DbCommandInterceptor{
+ public double Ms;public int Bytes,Writes,Receipts,Sources;
+ public void Reset(){Ms=0;Bytes=Writes=Receipts=Sources=0;}
+ public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand c,CommandExecutedEventData e,DbDataReader result,CancellationToken ct=default){
+ var sql=c.CommandText;
+ if(sql.Contains("INSERT INTO") && sql.Contains("[TemporalForecastArtifacts]") && sql.Contains("[AuditEnvelopeIdentities]") && sql.Contains("[AuditOutbox]")){
+ Writes++;Ms=e.Duration.TotalMilliseconds;
+ foreach(DbParameter p in c.Parameters)Bytes+=p.Value switch{DBNull=>0,string s=>Encoding.Unicode.GetByteCount(s),Guid=>16,int=>4,bool=>1,DateTimeOffset=>10,DateTime=>8,long=>8,byte[] b=>b.Length,byte=>1,short=>2,_=>throw new Exception(p.DbType.ToString())};
+ }else if(sql.Contains("FROM [audit].[AuditEnvelopeIdentities]"))Receipts++;
+ else if(sql.Contains("FROM [audit].[AuditOutbox]"))Sources++;
+ return ValueTask.FromResult(result);
+ }
+}

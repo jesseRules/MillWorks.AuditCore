@@ -14,6 +14,48 @@ public sealed class AuditEventRepository(AuditDbContext context)
     : Repository<AuditEventEntity>(context), IAuditEventRepository
 {
     /// <inheritdoc />
+    public async Task<ComplianceEvidence> ReadComplianceAsync(ComplianceScope scope,
+        DateTimeOffset start, DateTimeOffset end, string[]? types, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        var query = DbSet.AsNoTracking().TagWith("AuditCore scoped compliance evidence").Where(e => e.TenantId == scope.TenantId &&
+            e.InsertedDate >= start && e.InsertedDate <= end);
+        if (types is { Length: > 0 })
+            query = query.Where(e => e.EventType != null && types.Contains(e.EventType));
+
+        // Keep Contains in SQL for database collation. Stream once so content and counts
+        // describe the same rows even while new audit events arrive.
+        var rows = query.Select(e => new
+        {
+            Event = new AuditEventEntity
+            {
+                EventId = e.EventId, TenantId = e.TenantId, InsertedDate = e.InsertedDate,
+                EventType = e.EventType, User = e.User, Action = e.Action, EntityType = e.EntityType,
+                IpAddress = e.IpAddress, MachineName = e.MachineName, AssemblyName = e.AssemblyName,
+                CorrelationId = e.CorrelationId
+            },
+            Missing = e.AuditIntegrity == null,
+            User = e.EventType != null && e.EventType.Contains("User"),
+            Update = e.EventType != null && e.EventType.Contains("Update"),
+            Security = e.EventType != null && e.EventType.Contains("Security"),
+            Delete = e.EventType != null && e.EventType.Contains("Delete")
+        });
+        List<AuditEventEntity> events = [];
+        int missing = 0, users = 0, updates = 0, security = 0, deletes = 0;
+        await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            events.Add(row.Event);
+            if (row.Missing) missing++;
+            if (row.User) users++;
+            if (row.Update) updates++;
+            if (row.Security) security++;
+            if (row.Delete) deletes++;
+        }
+        return new(events, missing, users, updates, security, deletes);
+    }
+
+
+    /// <inheritdoc />
     public override async Task<(IEnumerable<AuditEventEntity> Items, int TotalCount)> GetByOffsetAsync(
         int offset, int limit, Expression<Func<AuditEventEntity, bool>>? predicate = null,
         Func<IQueryable<AuditEventEntity>, IOrderedQueryable<AuditEventEntity>>? orderBy = null,
@@ -69,18 +111,6 @@ public sealed class AuditEventRepository(AuditDbContext context)
     {
         return await DbSet.AsNoTracking()
             .Where(ae => ae.EntityType == entityType && ae.EntityId == entityId)
-            .OrderByDescending(static ae => ae.InsertedDate)
-            .Take(maxResults)
-            .ToListAsync(cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public async Task<IEnumerable<AuditEventEntity>> GetByDateRangeAsync(DateTimeOffset startDate,
-        DateTimeOffset endDate,
-        int maxResults = 1000, CancellationToken cancellationToken = default)
-    {
-        return await DbSet.AsNoTracking()
-            .Where(ae => ae.InsertedDate >= startDate && ae.InsertedDate <= endDate)
             .OrderByDescending(static ae => ae.InsertedDate)
             .Take(maxResults)
             .ToListAsync(cancellationToken);
@@ -302,43 +332,5 @@ public sealed class AuditEventRepository(AuditDbContext context)
             .Where(predicate)
             .OrderBy(static ae => ae.InsertedDate)
             .AsAsyncEnumerable();
-    }
-
-    /// <inheritdoc />
-    public async Task<(DateTimeOffset? OldestDate, DateTimeOffset? NewestDate)?> GetDateRangeBoundariesAsync(
-        DateTimeOffset startDate, DateTimeOffset endDate,
-        CancellationToken cancellationToken = default)
-    {
-        var result = await DbSet.AsNoTracking()
-            .Where(ae => ae.InsertedDate >= startDate && ae.InsertedDate <= endDate && ae.InsertedDate.HasValue)
-            .GroupBy(static _ => 1)
-            .Select(static g => new
-            {
-                Oldest = g.Min(static e => e.InsertedDate),
-                Newest = g.Max(static e => e.InsertedDate)
-            })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (result is null)
-            return null;
-
-        return (result.Oldest, result.Newest);
-    }
-
-    /// <inheritdoc />
-    public async Task<(int TotalEvents, int UnprotectedEvents)> GetIntegrityStatusCountsAsync(
-        DateTimeOffset startDate, DateTimeOffset endDate,
-        CancellationToken cancellationToken = default)
-    {
-        var total = await DbSet.AsNoTracking()
-            .Where(ae => ae.InsertedDate >= startDate && ae.InsertedDate <= endDate)
-            .CountAsync(cancellationToken);
-
-        var unprotected = await DbSet.AsNoTracking()
-            .Where(ae => ae.InsertedDate >= startDate && ae.InsertedDate <= endDate)
-            .Where(static ae => ae.AuditIntegrity == null)
-            .CountAsync(cancellationToken);
-
-        return (total, unprotected);
     }
 }

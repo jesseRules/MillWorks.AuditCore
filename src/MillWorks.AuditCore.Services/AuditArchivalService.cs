@@ -517,9 +517,11 @@ public sealed class AuditArchivalService(
 
         var result = new AuditRestoreResult { ArchiveId = archiveId };
 
-        var archiveRecord = await archiveRecordRepository.GetByArchiveIdAsync(archiveId, cancellationToken);
+        var archiveRecord = tenantId is { } owner
+            ? await archiveRecordRepository.GetTenantArchiveAsync(owner, archiveId, cancellationToken)
+            : await archiveRecordRepository.GetByArchiveIdAsync(archiveId, cancellationToken);
 
-        if (tenantId.HasValue && (archiveRecord is null || !IsOwnedByTenant(archiveRecord.Metadata, tenantId.Value)))
+        if (tenantId.HasValue && archiveRecord is null)
             throw new UnauthorizedAccessException("Archive is unavailable in the authorized tenant.");
 
         if (archiveRecord == null)
@@ -627,18 +629,6 @@ public sealed class AuditArchivalService(
             result.Message = $"Restore failed: {ex.Message}";
             return result;
         }
-    }
-
-    private static bool IsOwnedByTenant(string? metadata, Guid tenantId)
-    {
-        if (metadata is null) return false;
-        try
-        {
-            using var json = JsonDocument.Parse(metadata);
-            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("TenantId", out var owner)
-                && owner.ValueKind == JsonValueKind.String && owner.TryGetGuid(out var id) && id == tenantId;
-        }
-        catch (JsonException) { return false; }
     }
 
     /// <summary>
@@ -1006,86 +996,103 @@ public sealed class AuditArchivalService(
         return archiveRecords.Select(static x => x.ToMetadata()).ToList();
     }
 
-    /// <summary>
-    /// Validates the integrity of an archived audit event by its archive ID.
-    /// </summary>
-    public async Task<bool> ValidateArchiveIntegrityAsync(
-        string archiveId,
+    /// <inheritdoc />
+    public async Task<List<ArchiveMetadata>> GetTenantArchivesAsync(Guid tenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var archiveRecords = await archiveRecordRepository.GetTenantArchivesAsync(tenantId, cancellationToken);
+        return archiveRecords.Select(static record => record.ToMetadata()).ToList();
+    }
+
+    /// <inheritdoc />
+    public async Task<bool?> ValidateTenantArchiveAsync(Guid tenantId, string archiveId,
+        CancellationToken cancellationToken = default)
+    {
+        var archive = await archiveRecordRepository.GetTenantArchiveAsync(tenantId, archiveId, cancellationToken);
+        return archive is null ? null : await ValidateArchiveRecordAsync(archive, recordResult: false, cancellationToken);
+    }
+
+    /// <summary>Validates an archive and records the outcome for maintenance callers.</summary>
+    public async Task<bool> ValidateArchiveIntegrityAsync(string archiveId,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var archiveRecord = await archiveRecordRepository
-                .GetByArchiveIdAsync(archiveId, cancellationToken);
+            var archive = await archiveRecordRepository.GetByArchiveIdAsync(archiveId, cancellationToken);
+            if (archive is not null)
+                return await ValidateArchiveRecordAsync(archive, recordResult: true, cancellationToken);
 
-            if (archiveRecord == null)
-            {
-                logger.LogWarning("Archive record {ArchiveId} not found", archiveId);
-                return false;
-            }
+            logger.LogWarning("Archive record {ArchiveId} not found", archiveId);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to validate archive {ArchiveId}", archiveId);
+            return false;
+        }
+    }
 
-            if (archiveRecord.Status != MillWorksArchiveStatus.Completed)
+    private async Task<bool> ValidateArchiveRecordAsync(AuditArchiveRecordEntity archive, bool recordResult,
+        CancellationToken cancellationToken)
+    {
+        var archiveId = archive.ArchiveId;
+        try
+        {
+            if (archive.Status != MillWorksArchiveStatus.Completed)
             {
-                logger.LogWarning("Archive {ArchiveId} is not in completed state: {Status}",
-                    archiveId, archiveRecord.Status);
+                logger.LogWarning("Archive {ArchiveId} is not in completed state: {Status}", archiveId, archive.Status);
                 return false;
             }
 
             if (blobServiceClient is null)
             {
-                logger.LogError("Blob storage client is not configured — cannot validate archive {ArchiveId}",
-                    archiveId);
+                logger.LogError("Blob storage client is not configured — cannot validate archive {ArchiveId}", archiveId);
                 return false;
             }
 
-            var containerClient = blobServiceClient.GetBlobContainerClient(archiveRecord.ContainerName);
-            var blobClient = containerClient.GetBlobClient(archiveRecord.BlobName);
-
-            if (!await blobClient.ExistsAsync(cancellationToken))
+            var container = blobServiceClient.GetBlobContainerClient(archive.ContainerName);
+            var blob = container.GetBlobClient(archive.BlobName);
+            if (!await blob.ExistsAsync(cancellationToken))
             {
-                logger.LogError("Archive blob {BlobName} not found", archiveRecord.BlobName);
-                await archiveRecordRepository.UpdateStatusAsync(archiveId,
-                    MillWorksArchiveStatus.Corrupted, "Blob file missing", cancellationToken);
+                logger.LogError("Archive blob missing for {ArchiveId}", archiveId);
+                if (recordResult)
+                    await archiveRecordRepository.UpdateStatusAsync(archiveId, MillWorksArchiveStatus.Corrupted,
+                        "Blob file missing", cancellationToken);
                 return false;
             }
 
-            string computedHash;
-            using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using var blobStream = await blob.OpenReadAsync(
+                new BlobOpenReadOptions(allowModifications: false) { BufferSize = _downloadBufferBytes },
+                cancellationToken).ConfigureAwait(false);
+            await using var hashingStream = new HashingReadStream(blobStream, hasher, leaveOpen: true);
+            var buffer = new byte[_downloadBufferBytes];
+            while (await hashingStream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false) > 0)
             {
-                await using var blobStream = await blobClient.OpenReadAsync(
-                    new BlobOpenReadOptions(allowModifications: false) { BufferSize = _downloadBufferBytes },
-                    cancellationToken).ConfigureAwait(false);
-                await using var hashingStream = new HashingReadStream(blobStream, hasher, leaveOpen: true);
-
-                var buffer = new byte[_downloadBufferBytes];
-                while (await hashingStream.ReadAsync(buffer.AsMemory(), cancellationToken)
-                           .ConfigureAwait(false) > 0)
-                {
-                }
-
-                computedHash = Convert.ToBase64String(hasher.GetHashAndReset());
             }
 
-            var isValid = string.Equals(computedHash, archiveRecord.Hash, StringComparison.Ordinal);
-
+            var computedHash = Convert.ToBase64String(hasher.GetHashAndReset());
+            var isValid = string.Equals(computedHash, archive.Hash, StringComparison.Ordinal);
             if (isValid)
             {
-                await archiveRecordRepository.UpdateVerificationTimestampAsync(
-                    archiveId, DateTimeOffset.UtcNow, cancellationToken);
-
+                if (recordResult)
+                    await archiveRecordRepository.UpdateVerificationTimestampAsync(
+                        archiveId, DateTimeOffset.UtcNow, cancellationToken);
                 logger.LogDebug("Archive {ArchiveId} integrity verification passed", archiveId);
             }
             else
             {
-                logger.LogError(
-                    "Archive {ArchiveId} integrity verification failed. Expected: {Expected}, Actual: {Actual}",
-                    archiveId, archiveRecord.Hash, computedHash);
-
-                await archiveRecordRepository.UpdateStatusAsync(archiveId,
-                    MillWorksArchiveStatus.Corrupted, "Hash verification failed", cancellationToken);
+                logger.LogError("Archive {ArchiveId} integrity verification failed", archiveId);
+                if (recordResult)
+                    await archiveRecordRepository.UpdateStatusAsync(archiveId, MillWorksArchiveStatus.Corrupted,
+                        "Hash verification failed", cancellationToken);
             }
 
             return isValid;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

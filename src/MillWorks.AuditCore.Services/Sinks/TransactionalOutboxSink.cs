@@ -1,3 +1,4 @@
+using MillWorks.AuditCore.Abstractions.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using MillWorks.AuditCore.Abstractions.Enums;
@@ -88,6 +89,7 @@ internal sealed class TransactionalOutboxSink(
         IReadOnlyList<AuditEnvelope> envelopes,
         CancellationToken cancellationToken = default)
     {
+        AuditPreparationEventSource.Log.Mark("prepare.start");
         Identity.AuditEnvelopeContent.ValidateBatch(envelopes);
         foreach (var envelope in envelopes) _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
         if (envelopes.Count == 0)
@@ -103,7 +105,9 @@ internal sealed class TransactionalOutboxSink(
             rows.Add((SerializeValidated(envelope), CurrentEnvelopeVersion, ExtractIdempotencyKey(envelope)));
         }
 
+        AuditPreparationEventSource.Log.Mark("authorize.start");
         await using var permit = await AuditEnvelopeWriteAuthority.AcquireAsync(authorization, envelopes, cancellationToken);
+        AuditPreparationEventSource.Log.Mark("authorize.stop");
         EnsureIdentityProtocol();
         var inserted = await outboxWriter.WriteBatchAsync(rows, cancellationToken);
         await permit.CheckCurrentAsync(cancellationToken);

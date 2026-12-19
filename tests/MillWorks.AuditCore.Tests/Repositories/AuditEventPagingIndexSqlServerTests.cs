@@ -121,6 +121,57 @@ public sealed class AuditEventPagingIndexSqlServerTests
             CountAfter = countAfter, Rollback = rollback, Rows = 100000, Fixture = _database }));
     }
 
+    [Test]
+    public async Task IntegrityWindowIndexFiltersHistoryBeforeLookupsAndPreservesSequenceOrder()
+    {
+        await Execute(_connection, """
+            CREATE TABLE audit.AuditIntegrity (
+                Id uniqueidentifier NOT NULL PRIMARY KEY CLUSTERED,
+                SequenceNumber bigint NOT NULL, TrustedTimestamp datetimeoffset NOT NULL,
+                EventId uniqueidentifier NOT NULL, EventHash char(44) NOT NULL);
+            INSERT audit.AuditIntegrity
+            SELECT NEWID(), n, DATEADD(second, CONVERT(int,n), CONVERT(datetimeoffset,'2026-01-01T00:00:00Z')),
+                   EventId, 'hash'
+            FROM (SELECT EventId, ROW_NUMBER() OVER (ORDER BY EventId) n FROM audit.AuditEvents) e;
+            CREATE UNIQUE INDEX IX_AuditIntegrity_SequenceNumber ON audit.AuditIntegrity(SequenceNumber);
+            CREATE INDEX IX_AuditIntegrity_Timestamp ON audit.AuditIntegrity(TrustedTimestamp);
+            """);
+        // Reproduce the observed sequence-seek plan on both sides of the migration.
+        const string page = """
+            SELECT TOP (1000) i.Id, i.EventHash, e.JsonData
+            FROM audit.AuditIntegrity i WITH (INDEX(IX_AuditIntegrity_SequenceNumber))
+            JOIN audit.AuditEvents e ON e.EventId = i.EventId
+            WHERE i.SequenceNumber > 0 AND i.TrustedTimestamp >= '2026-01-02T02:00:00Z'
+            ORDER BY i.SequenceNumber;
+            """;
+        await using var context = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
+            .UseSqlServer(_connection).Options);
+        var assembly = context.GetService<IMigrationsAssembly>();
+        var type = assembly.Migrations.Single(x => x.Key.EndsWith("_CoverAuditIntegrityScanTimestamp",
+            StringComparison.Ordinal)).Value;
+        var migration = assembly.CreateMigration(type, context.Database.ProviderName!);
+        var generator = context.GetService<IMigrationsSqlGenerator>();
+        var before = await Measure(page);
+        foreach (var command in generator.Generate(migration.UpOperations, context.Model))
+            await Execute(_connection, command.CommandText);
+        var after = await Measure(page);
+        const string uniqueIndex = """
+            SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID('audit.AuditIntegrity')
+            AND name = 'IX_AuditIntegrity_SequenceNumber' AND is_unique = 1;
+            """;
+        Assert.That((await Measure(uniqueIndex)).Count, Is.EqualTo(1));
+        foreach (var command in generator.Generate(migration.DownOperations, context.Model))
+            await Execute(_connection, command.CommandText);
+        var rollback = await Measure(page);
+        TestContext.Out.WriteLine($"Logical reads before {before.LogicalReads}, after {after.LogicalReads}, rollback {rollback.LogicalReads}");
+        Assert.That((await Measure(uniqueIndex)).Count, Is.EqualTo(1));
+        Assert.That(after.Ids, Has.Count.EqualTo(1000));
+        Assert.That(after.Ids, Is.EqualTo(before.Ids));
+        Assert.That(rollback.Ids, Is.EqualTo(before.Ids));
+        Assert.That(after.LogicalReads, Is.LessThan(before.LogicalReads / 2));
+        Assert.That(after.LogicalReads, Is.LessThan(rollback.LogicalReads / 2));
+    }
+
     private sealed record Measurement(List<Guid> Ids, int? Count, int LogicalReads, int Sorts,
         string[] Indexes, long Milliseconds);
 

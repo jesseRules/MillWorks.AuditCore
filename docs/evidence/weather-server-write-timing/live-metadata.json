@@ -1,0 +1,270 @@
+[
+  [
+    {
+      "version": "15.0.2000.1574",
+      "compatibility_level": 150,
+      "collation_name": "SQL_Latin1_General_CP1_CI_AS",
+      "recovery_model_desc": "SIMPLE",
+      "is_read_committed_snapshot_on": true,
+      "snapshot_isolation_state_desc": "ON",
+      "delayed_durability_desc": "DISABLED",
+      "is_auto_create_stats_on": true,
+      "is_auto_update_stats_on": true,
+      "is_query_store_on": true,
+      "log_reuse_wait_desc": "OLDEST_PAGE"
+    }
+  ],
+  [
+    {
+      "sch": "audit",
+      "tbl": "AuditEnvelopeIdentities",
+      "idx": "IX_AuditEnvelopeIdentities_TenantId",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "TenantId",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditEnvelopeIdentities",
+      "idx": "PK_AuditEnvelopeIdentities",
+      "type_desc": "CLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "Channel",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditEnvelopeIdentities",
+      "idx": "PK_AuditEnvelopeIdentities",
+      "type_desc": "CLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "LogicalId",
+      "key_ordinal": 2,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "IX_AuditOutbox_Claimable",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "Status",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "IX_AuditOutbox_Claimable",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "NextRetryAt",
+      "key_ordinal": 2,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "IX_AuditOutbox_Claimable",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "LeaseExpiresAt",
+      "key_ordinal": 3,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "IX_AuditOutbox_Claimable",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "CreatedAt",
+      "key_ordinal": 4,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "IX_AuditOutbox_CreatedAt",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "CreatedAt",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "IX_AuditOutbox_Status",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "Status",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "PK_AuditOutbox",
+      "type_desc": "CLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "Id",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "idx": "UX_AuditOutbox_IdempotencyKey",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "IdempotencyKey",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "IX_TemporalForecastArtifacts_ExecutionId_Kind",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "ExecutionId",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "IX_TemporalForecastArtifacts_ExecutionId_Kind",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "Kind",
+      "key_ordinal": 2,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "IX_TemporalForecastArtifacts_OwnerKey_ScopeKind_SourceTenantId_CreatedAt",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "OwnerKey",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "IX_TemporalForecastArtifacts_OwnerKey_ScopeKind_SourceTenantId_CreatedAt",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "ScopeKind",
+      "key_ordinal": 2,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "IX_TemporalForecastArtifacts_OwnerKey_ScopeKind_SourceTenantId_CreatedAt",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "SourceTenantId",
+      "key_ordinal": 3,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "IX_TemporalForecastArtifacts_OwnerKey_ScopeKind_SourceTenantId_CreatedAt",
+      "type_desc": "NONCLUSTERED",
+      "is_unique": false,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "CreatedAt",
+      "key_ordinal": 4,
+      "is_descending_key": false,
+      "is_included_column": false
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "idx": "PK_TemporalForecastArtifacts",
+      "type_desc": "CLUSTERED",
+      "is_unique": true,
+      "is_disabled": false,
+      "fill_factor": 0,
+      "col": "Id",
+      "key_ordinal": 1,
+      "is_descending_key": false,
+      "is_included_column": false
+    }
+  ],
+  [
+    {
+      "sch": "audit",
+      "tbl": "AuditEnvelopeIdentities",
+      "rows": 1111617
+    },
+    {
+      "sch": "audit",
+      "tbl": "AuditOutbox",
+      "rows": 504001
+    },
+    {
+      "sch": "decmodels",
+      "tbl": "TemporalForecastArtifacts",
+      "rows": 1445
+    }
+  ]
+]

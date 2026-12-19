@@ -1,0 +1,20 @@
+--- src/MillWorks.AuditCore.Services/Sinks/Recovery/QueuedEnvelopeValidator.cs
++++ MeasuredValidator.cs
+@@ -4,7 +4,7 @@
+ 
+ namespace MillWorks.AuditCore.Services.Sinks.Recovery;
+ 
+-internal static class QueuedEnvelopeValidator
++internal static class MeasuredValidator
+ {
+     internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+     internal static AuditEnvelope Read(string payload, int version)
+@@ -26,7 +26,7 @@
+                 (envelope.PropertyChanges?.Any(x => x is null || string.IsNullOrWhiteSpace(x.PropertyName)) ?? false))
+                 throw new InvalidDataException("invalid_contract");
+             Identity.AuditEnvelopeContent.Validate(envelope);
+-            _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
++            Timer.Measure("wire_fingerprint", () => { _ = Identity.AuditEnvelopeContent.Fingerprint(envelope); });
+             return envelope;
+         }
+         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or FormatException)

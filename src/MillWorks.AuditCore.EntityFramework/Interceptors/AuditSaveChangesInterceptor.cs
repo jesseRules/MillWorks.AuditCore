@@ -1,3 +1,4 @@
+using MillWorks.AuditCore.Abstractions.Diagnostics;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
@@ -308,7 +309,9 @@ public sealed class AuditSaveChangesInterceptor : SaveChangesInterceptor
         }
 
         // Materialize once — both methods need the same filtered entries
+        AuditPreparationEventSource.Log.Mark("select.start");
         var entries = GetAuditableEntries(eventData.Context);
+        AuditPreparationEventSource.Log.Mark("select.stop");
         if (entries is { Count: > 0 })
         {
             // Consent enforcement runs BEFORE audit logging.
@@ -620,12 +623,15 @@ public sealed class AuditSaveChangesInterceptor : SaveChangesInterceptor
                     "to the constructor in tests.");
             }
 
+            AuditPreparationEventSource.Log.Mark("resolve.start");
             await using var scope = _scopeFactory.CreateAsyncScope();
             var sink = scope.ServiceProvider.GetRequiredService<IAuditSink>();
             var accessor = scope.ServiceProvider.GetRequiredService<IConsumerDbContextAccessor>();
+            AuditPreparationEventSource.Log.Mark("resolve.stop");
 
             using (accessor.SetCurrent(context))
             {
+                AuditPreparationEventSource.Log.Mark("construct.start");
                 var envelopes = new List<AuditEnvelope>(auditableEntries.Count);
                 foreach (var entry in auditableEntries)
                 {
@@ -634,6 +640,7 @@ public sealed class AuditSaveChangesInterceptor : SaveChangesInterceptor
                         envelopes.Add(envelope);
                 }
 
+                AuditPreparationEventSource.Log.Mark("construct.stop");
                 if (envelopes.Count > 0)
                     await sink.PublishBatchAsync(envelopes, cancellationToken);
             }

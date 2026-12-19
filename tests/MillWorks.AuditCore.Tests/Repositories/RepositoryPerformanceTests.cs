@@ -1,3 +1,4 @@
+using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 using System.Diagnostics;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
@@ -141,7 +142,7 @@ public sealed class RepositoryPerformanceTests : IDisposable
     }
 
     [Test]
-    public async Task GetByDateRange_With10KRows_MeasurePerformance()
+    public async Task ReadCompliance_With10KRows_MeasurePerformance()
     {
         await SeedEvents(10_000);
         var repo = new AuditEventRepository(_dbContext);
@@ -150,10 +151,10 @@ public sealed class RepositoryPerformanceTests : IDisposable
         var end = DateTimeOffset.UtcNow;
 
         var sw = Stopwatch.StartNew();
-        var results = await repo.GetByDateRangeAsync(start, end);
+        var results = (await repo.ReadComplianceAsync(ComplianceScope.Unattributed, start, end, null, default)).Events;
         sw.Stop();
 
-        TestContext.Out.WriteLine($"GetByDateRange (10K rows): {sw.ElapsedMilliseconds}ms, found {results.Count()} events");
+        TestContext.Out.WriteLine($"ReadCompliance (10K rows): {sw.ElapsedMilliseconds}ms, found {results.Count()} events");
         sw.ElapsedMilliseconds.Should().BeLessThan(5000);
     }
 

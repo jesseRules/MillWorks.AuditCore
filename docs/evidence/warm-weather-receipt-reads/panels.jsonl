@@ -1,0 +1,4 @@
+{"block":0,"tenant_index_inserts":8,"waits":0,"wait_ms":0,"receipt_executions":8,"receipt_elapsed_us":944,"verified_signed_artifacts":8,"linked_receipts":8}
+{"block":1,"tenant_index_inserts":8,"waits":0,"wait_ms":0,"receipt_executions":8,"receipt_elapsed_us":658,"verified_signed_artifacts":8,"linked_receipts":8}
+{"block":2,"tenant_index_inserts":8,"waits":0,"wait_ms":0,"receipt_executions":8,"receipt_elapsed_us":618,"verified_signed_artifacts":8,"linked_receipts":8}
+{"block":3,"tenant_index_inserts":8,"waits":0,"wait_ms":0,"receipt_executions":8,"receipt_elapsed_us":669,"verified_signed_artifacts":8,"linked_receipts":8}

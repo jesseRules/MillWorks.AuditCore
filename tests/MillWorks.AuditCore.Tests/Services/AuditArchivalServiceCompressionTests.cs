@@ -965,26 +965,41 @@ public class AuditArchivalServiceCompressionTests
 
     #endregion
 
-    [TestCase("foreign")]
-    [TestCase("unscoped")]
-    [TestCase("malformed")]
-    [TestCase("missing")]
-    public async Task TenantRestoreRejectsUnavailableOwnershipBeforeBlobAccess(string ownership)
+    [Test]
+    public async Task TenantRestoreAndValidationRejectUnavailableOwnershipBeforeBlobAccess()
     {
         var tenant = Guid.NewGuid();
-        var metadata = ownership switch
-        {
-            "foreign" => JsonSerializer.Serialize(new { TenantId = Guid.NewGuid() }),
-            "malformed" => "[]",
-            _ => null
-        };
-        _mockArchiveRecordRepository.Setup(r => r.GetByArchiveIdAsync("target", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ownership == "missing" ? null : new AuditArchiveRecordEntity
-            { ArchiveId = "target", Metadata = metadata, Status = MillWorksArchiveStatus.Completed });
+        _mockArchiveRecordRepository.Setup(r => r.GetTenantArchiveAsync(tenant, "target", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AuditArchiveRecordEntity?)null);
         var service = CreateService(blobClient: _mockBlobServiceClient.Object);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.RestoreTenantEventsAsync(tenant, "target"));
+        Assert.That(await service.ValidateTenantArchiveAsync(tenant, "target"), Is.Null);
         _mockBlobServiceClient.VerifyNoOtherCalls();
         _mockAuditEventRepository.Verify(r => r.AddRangeAsync(It.IsAny<IEnumerable<AuditEventEntity>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task TenantValidationChecksBlobWithoutWritingArchiveStatus(bool matching)
+    {
+        var tenant = Guid.NewGuid();
+        var bytes = await CompressString("archive content");
+        _mockArchiveRecordRepository
+            .Setup(r => r.GetTenantArchiveAsync(tenant, "owned", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AuditArchiveRecordEntity
+            {
+                ArchiveId = "owned", Status = MillWorksArchiveStatus.Completed,
+                ContainerName = "archives", BlobName = "owned.gz",
+                Hash = matching ? ComputeHash(bytes) : "different"
+            });
+        SetupBlobDownload(bytes);
+        var service = CreateService(blobClient: _mockBlobServiceClient.Object);
+
+        Assert.That(await service.ValidateTenantArchiveAsync(tenant, "owned"), Is.EqualTo(matching));
+        _mockArchiveRecordRepository.Verify(r => r.UpdateVerificationTimestampAsync(
+            It.IsAny<string>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockArchiveRecordRepository.Verify(r => r.UpdateStatusAsync(
+            It.IsAny<string>(), It.IsAny<MillWorksArchiveStatus>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -1027,7 +1042,7 @@ public class AuditArchivalServiceCompressionTests
         var archived = new MillWorks.AuditCore.Services.Mapping.AuditArchivedEvent
         { EventId = Guid.NewGuid(), TenantId = matching ? tenant : Guid.NewGuid(), UserId = Guid.NewGuid() };
         var bytes = await CompressString(JsonSerializer.Serialize(new { events = new[] { archived } }, SerializerOptions));
-        _mockArchiveRecordRepository.Setup(r => r.GetByArchiveIdAsync("owned", It.IsAny<CancellationToken>()))
+        _mockArchiveRecordRepository.Setup(r => r.GetTenantArchiveAsync(tenant, "owned", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AuditArchiveRecordEntity
             { ArchiveId = "owned", Metadata = JsonSerializer.Serialize(new { TenantId = tenant }), Hash = ComputeHash(bytes), Status = MillWorksArchiveStatus.Completed });
         SetupBlobDownload(bytes);

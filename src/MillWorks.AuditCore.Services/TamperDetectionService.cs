@@ -34,7 +34,7 @@ namespace MillWorks.AuditCore.Services.TamperDetection;
 /// The length-prefixed field projection that binds each event to its chain position is audit-domain
 /// logic and likewise stays here.
 /// </remarks>
-public sealed class TamperDetectionService : ITamperDetectionService
+public sealed class TamperDetectionService : ITamperDetectionService, IAuditEventIntegrityReadService
 {
     /// <summary>The tenant scope for integrity signing keys. Audit integrity is a single global chain.</summary>
     private static readonly KeyScope IntegrityKeyScope = KeyScope.Global;
@@ -511,15 +511,41 @@ public sealed class TamperDetectionService : ITamperDetectionService
             return false;
         }
 
-        var integrity = await _auditIntegrityRepository.GetByEventIdAsync(eventId, cancellationToken);
+        return await VerifyStoredIntegrityAsync(auditEvent, recordAlert: true, cancellationToken);
+    }
 
-        if (integrity == null)
+    /// <inheritdoc />
+    public async Task<bool?> VerifyAsync(AuditEventIntegrityTarget target, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (target.TenantId == Guid.Empty || target.EventId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(target.EntityType) || string.IsNullOrWhiteSpace(target.EntityId))
+            return null;
+
+        var auditEvent = await _auditEventRepository.FirstOrDefaultAsync(
+            e => e.EventId == target.EventId && e.TenantId == target.TenantId && e.EntityType == target.EntityType &&
+                 e.EntityId == target.EntityId && e.EventType == target.EventType && e.InsertedDate != null,
+            cancellationToken);
+
+        // SQL collations can compare stored values differently from the caller's resource policy.
+        if (auditEvent is null || auditEvent.EntityType != target.EntityType || auditEvent.EntityId != target.EntityId ||
+            auditEvent.EventType != target.EventType)
+            return null;
+
+        return await VerifyStoredIntegrityAsync(auditEvent, recordAlert: false, cancellationToken);
+    }
+
+    private async Task<bool> VerifyStoredIntegrityAsync(AuditEventEntity auditEvent, bool recordAlert,
+        CancellationToken cancellationToken)
+    {
+        var integrity = await _auditIntegrityRepository.GetByEventIdAsync(auditEvent.EventId, cancellationToken);
+        if (integrity is null)
         {
-            _logger.LogWarning("Integrity record for event {EventId} not found", eventId);
+            _logger.LogWarning("Integrity record for event {EventId} not found", auditEvent.EventId);
             return false;
         }
 
-        return await VerifyIntegrityAsync(auditEvent, integrity, cancellationToken);
+        return await VerifyIntegrityAsync(auditEvent, integrity, recordAlert, cancellationToken);
     }
 
     /// <summary>
@@ -530,6 +556,7 @@ public sealed class TamperDetectionService : ITamperDetectionService
     private async Task<bool> VerifyIntegrityAsync(
         AuditEventEntity auditEvent,
         AuditIntegrityEntity integrity,
+        bool recordAlert,
         CancellationToken cancellationToken)
     {
         var eventId = auditEvent.EventId;
@@ -553,8 +580,7 @@ public sealed class TamperDetectionService : ITamperDetectionService
         {
             // Malformed JsonData is itself evidence of tampering (#7)
             _logger.LogError(ex, "Failed to parse JsonData for event {EventId} — treating as tamper", eventId);
-            await LogTamperAlertAsync(eventId, "JsonData is malformed (unparseable JSON)", cancellationToken);
-            return false;
+            return await InvalidAsync("JsonData is malformed (unparseable JSON)");
         }
 
         // Constant-time Base64 comparison via MillWorks.Cryptography (consolidated FixedTimeEquals).
@@ -562,8 +588,7 @@ public sealed class TamperDetectionService : ITamperDetectionService
         {
             _logger.LogError("Hash mismatch for event {EventId}. Expected: {Expected}, Actual: {Actual}",
                 eventId, integrity.EventHash, currentHash);
-            await LogTamperAlertAsync(eventId, "Hash mismatch detected", cancellationToken);
-            return false;
+            return await InvalidAsync("Hash mismatch detected");
         }
 
         // Verify HMAC (binds chain-position metadata; verified via the HMAC ISigner over the
@@ -574,8 +599,7 @@ public sealed class TamperDetectionService : ITamperDetectionService
             if (!hmacValid)
             {
                 _logger.LogError("HMAC mismatch for event {EventId}", eventId);
-                await LogTamperAlertAsync(eventId, "HMAC verification failed", cancellationToken);
-                return false;
+                return await InvalidAsync("HMAC verification failed");
             }
         }
 
@@ -584,8 +608,7 @@ public sealed class TamperDetectionService : ITamperDetectionService
         if (!ConstantTime.EqualsBase64(currentChecksum, integrity.Checksum))
         {
             _logger.LogError("Checksum mismatch for event {EventId}", eventId);
-            await LogTamperAlertAsync(eventId, "Checksum verification failed", cancellationToken);
-            return false;
+            return await InvalidAsync("Checksum verification failed");
         }
 
         // Verify digital signature if present (now includes chain position metadata)
@@ -594,8 +617,14 @@ public sealed class TamperDetectionService : ITamperDetectionService
 
         if (signatureValid) return true;
         _logger.LogError("Digital signature verification failed for event {EventId}", eventId);
-        await LogTamperAlertAsync(eventId, "Digital signature invalid", cancellationToken);
-        return false;
+        return await InvalidAsync("Digital signature invalid");
+
+        async Task<bool> InvalidAsync(string reason)
+        {
+            if (recordAlert)
+                await LogTamperAlertAsync(eventId, reason, cancellationToken);
+            return false;
+        }
     }
 
     /// <summary>
@@ -652,7 +681,7 @@ public sealed class TamperDetectionService : ITamperDetectionService
                 // Verify individual event integrity using already-loaded entities (avoids N+1 re-fetches)
                 if (integrity.AuditEvent != null)
                 {
-                    var isValid = await VerifyIntegrityAsync(integrity.AuditEvent, integrity, cancellationToken);
+                    var isValid = await VerifyIntegrityAsync(integrity.AuditEvent, integrity, recordAlert: true, cancellationToken);
                     if (!isValid)
                     {
                         result.TamperedEvents.Add(new TamperedEvent

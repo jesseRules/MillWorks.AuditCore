@@ -18,7 +18,7 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("audit")
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.14")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -525,6 +525,8 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
 
                     b.HasIndex(new[] { "SequenceNumber" }, "IX_AuditIntegrity_SequenceNumber")
                         .IsUnique();
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "SequenceNumber" }, "IX_AuditIntegrity_SequenceNumber"), new[] { "TrustedTimestamp" });
 
                     b.HasIndex(new[] { "TrustedTimestamp" }, "IX_AuditIntegrity_Timestamp");
 

@@ -1,0 +1,98 @@
+global using System.IO;
+global using System;
+global using System.Linq;
+global using System.Collections.Generic;
+global using System.Threading;
+global using System.Threading.Tasks;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.Extensions.Logging.Abstractions;
+using MillWorks.Api.Infrastructure.Audit;
+using MillWorks.AuditCore.Abstractions.Interfaces;
+using MillWorks.AuditCore.Abstractions.Models;
+using MillWorks.AuditCore.EntityFramework.Interceptors;
+using MillWorks.AuditCore.EntityFramework.Sinks;
+using MillWorks.AuditCore.Services.Sinks;
+using MillWorks.DecisionModels.Data;
+using MillWorks.DecisionModels.Models.Entities;
+using MillWorks.Identity.Services.DataGovernance;
+
+var receipt=JsonDocument.Parse(System.IO.File.ReadAllText(args[0])).RootElement.GetProperty("response");
+var content=receipt.GetProperty("content");
+var pins=content.GetProperty("issues").EnumerateArray().Append(content.GetProperty("outcome")).Append(receipt.GetProperty("report")).ToDictionary(p=>p.GetProperty("id").GetGuid(),p=>p.GetProperty("digest").GetString());
+var ids=pins.Keys.ToArray();
+var options=new DbContextOptionsBuilder<DecisionModelsDbContext>().UseSqlServer(Environment.GetEnvironmentVariable("AUD030_READ")).UseExternalAuditTransactionalOutbox().Options;
+var tenant=new MillWorks.Abstractions.Identity.TenantAccessor(); tenant.SetTenantId(Guid.Parse(Environment.GetEnvironmentVariable("AUD030_TENANT")!));
+await using var read=new DecisionModelsDbContext(options,tenant);
+var artifacts=await read.TemporalForecastArtifacts.AsNoTracking().Where(a=>ids.Contains(a.ExecutionId)).ToArrayAsync();
+if(artifacts.Length!=8 || artifacts.Any(a=>pins[a.ExecutionId]!=a.ContentDigest))throw new Exception("Fixture mismatch");
+var resource=new MillWorksAuditResourceIdentityPolicy();
+var interceptor=new AuditSaveChangesInterceptor(NullLogger<AuditSaveChangesInterceptor>.Instance,
+    sensitivityPolicies:[new IdentityPiiAuditSensitivityPolicy(),new DiagramSourceAuditSensitivityPolicy()],
+    resourceIdentityPolicies:[resource],subjectIdentityPolicies:[new IdentityAuditSubjectIdentityPolicy()]);
+var build=typeof(AuditSaveChangesInterceptor).GetMethod("BuildEnvelope",BindingFlags.NonPublic|BindingFlags.Instance)!
+    .CreateDelegate<Func<EntityEntry,IAuditContextSource?,IAuditTenantContextSource?,AuditEnvelope?>>(interceptor);
+var accessor=new ConsumerDbContextAccessor();
+var auth=new MillWorksAuditWriteAuthorization(null!,null!,null!,new AuditProducerAuthorization(null!,null!,accessor,null!),accessor,[resource],NullLogger<MillWorksAuditWriteAuthorization>.Instance);
+var writer=new Boundary();
+IAuditSink original=new TransactionalOutboxSink(writer,NullLogger<TransactionalOutboxSink>.Instance,auth);
+IAuditSink candidate=new CandidateSink(writer,NullLogger<CandidateSink>.Instance,auth);
+IAuditSink measured=new MeasuredSink(writer,NullLogger<MeasuredSink>.Instance,auth);
+var samples=new List<object>(); int truncated=0,textFallback=0;
+for(int panel=-12; panel<40; panel++)
+{
+    Timer.Sums.Clear();
+    var legs=new double[2];
+    var construction=0d;
+    foreach(var artifact in artifacts.OrderBy(a=>Array.IndexOf(ids,a.ExecutionId)))
+    {
+        using var db=new DecisionModelsDbContext(options,tenant);
+        var entry=db.Add(artifact);
+        using var scope=accessor.SetCurrent(db);
+        var t=Stopwatch.GetTimestamp();
+        var env=build(entry,db as IAuditContextSource,db as IAuditTenantContextSource) ?? throw new Exception();
+        construction+=Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+        if(panel==-12 && env.AdditionalData is not null){
+            if(env.AdditionalData.Length==4000)truncated++;
+            try{using var doc=JsonDocument.Parse(env.AdditionalData);}catch(JsonException){textFallback++;}
+        }
+        AuditEnvelope[] batch=[env];
+        string? expected=null;
+        foreach(int leg in panel%2==0?new[]{0,1}:new[]{1,0})
+        {
+            var start=Stopwatch.GetTimestamp();
+            await (leg==0?original:candidate).PublishBatchAsync(batch);
+            legs[leg]+=Stopwatch.GetElapsedTime(start,writer.At).TotalMilliseconds;
+            expected??=writer.Payload;
+            if(expected!=writer.Payload || writer.Key!=env.EnvelopeId || writer.Version!=2) throw new Exception("Writer input mismatch");
+        }
+        await measured.PublishBatchAsync(batch);
+        if(writer.Payload!=expected)throw new Exception("Instrumented mismatch");
+        if(panel==-12){
+           try {await auth.AcquireAsync([env with {EntityId=Guid.NewGuid()}],default); throw new Exception("Mismatch authorized");}
+           catch(AuditPublicationAuthorizationException){}
+        }
+    }
+    if(panel>=0)samples.Add(new {panel,construction,baseline=legs[0],candidate=legs[1],stages=new Dictionary<string,double>(Timer.Sums)});
+}
+Console.WriteLine(JsonSerializer.Serialize(new{truncated,textFallback,samples}));
+internal static class Timer
+{
+    public static bool SkipSecond => false;
+    public static Dictionary<string,double> Sums=new();
+    public static void Stop(string name,long start)=> Sums[name]=Sums.GetValueOrDefault(name)+Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+    public static void Measure(string name,Action fn){var t=Stopwatch.GetTimestamp();fn();Stop(name,t);}
+    public static T Value<T>(string name,Func<T> fn){var t=Stopwatch.GetTimestamp();var v=fn();Stop(name,t);return v;}
+}
+internal sealed class Boundary:IAuditIdentityAwareOutboxWriter
+{
+    public long At; public string Payload=""; public Guid Key; public int Version;
+    public Task<int> WriteBatchAsync(IReadOnlyList<(string envelopeJson,int envelopeVersion,Guid idempotencyKey)> rows,CancellationToken ct=default){
+        At=Stopwatch.GetTimestamp();
+        (Payload,Version,Key)=rows.Single();return Task.FromResult(1);
+    }
+    public Task<bool> WriteAsync(string json,int version,Guid key,CancellationToken ct=default)=>throw new NotSupportedException();
+}

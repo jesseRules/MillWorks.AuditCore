@@ -91,6 +91,10 @@ public sealed class AuditContextMiddleware(
             {
                 try
                 {
+                    // Downstream authentication and authorization run after early capture.
+                    requestAuditEvent.CustomFields.Remove("TenantId");
+                    if (context.Features.Get<AuthorizedAuditTenant>() is { TenantId: var owner } && owner != Guid.Empty)
+                        requestAuditEvent.CustomFields["TenantId"] = owner;
                     requestAuditEvent.EndDate = DateTimeOffset.UtcNow;
                     requestAuditEvent.CalculateDuration();
                     requestAuditEvent.CustomFields["StatusCode"] = context.Response.StatusCode;
@@ -258,3 +262,7 @@ public sealed class AuditContextMiddleware(
         return false;
     }
 }
+
+
+/// <summary>Request-local ownership recorded by the host after authorization.</summary>
+public sealed record AuthorizedAuditTenant(Guid TenantId);

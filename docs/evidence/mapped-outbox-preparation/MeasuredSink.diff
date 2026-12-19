@@ -1,0 +1,48 @@
+--- src/MillWorks.AuditCore.Services/Sinks/TransactionalOutboxSink.cs
++++ MeasuredSink.cs
+@@ -18,9 +18,9 @@
+ /// data when the consumer commits that transaction. Successful publication does not commit
+ /// the consumer transaction or guarantee that the audit record is already queryable.
+ /// </remarks>
+-internal sealed class TransactionalOutboxSink(
++internal sealed class MeasuredSink(
+     IAuditOutboxWriter outboxWriter,
+-    ILogger<TransactionalOutboxSink> logger,
++    ILogger<MeasuredSink> logger,
+     IAuditEnvelopeWriteAuthorization? authorization = null)
+     : IAuditSink
+ {
+@@ -88,8 +88,8 @@
+         IReadOnlyList<AuditEnvelope> envelopes,
+         CancellationToken cancellationToken = default)
+     {
+-        Identity.AuditEnvelopeContent.ValidateBatch(envelopes);
+-        foreach (var envelope in envelopes) _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
++        Timer.Measure("batch_validation", () => Identity.AuditEnvelopeContent.ValidateBatch(envelopes));
++        foreach (var envelope in envelopes) Timer.Measure("first_fingerprint", () => { _ = Identity.AuditEnvelopeContent.Fingerprint(envelope); });
+         if (envelopes.Count == 0)
+             return;
+ 
+@@ -103,7 +103,9 @@
+             rows.Add((SerializeValidated(envelope), CurrentEnvelopeVersion, ExtractIdempotencyKey(envelope)));
+         }
+ 
++        var stamp = System.Diagnostics.Stopwatch.GetTimestamp();
+         await using var permit = await AuditEnvelopeWriteAuthority.AcquireAsync(authorization, envelopes, cancellationToken);
++        Timer.Stop("permit",stamp);
+         EnsureIdentityProtocol();
+         var inserted = await outboxWriter.WriteBatchAsync(rows, cancellationToken);
+         await permit.CheckCurrentAsync(cancellationToken);
+@@ -124,9 +126,9 @@
+     private static string SerializeValidated(AuditEnvelope envelope)
+     {
+         Identity.AuditEnvelopeContent.Validate(envelope);
+-        _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
+-        var json = JsonSerializer.Serialize(envelope, _jsonOptions);
+-        Recovery.QueuedEnvelopeValidator.Read(json, CurrentEnvelopeVersion);
++        if (!Timer.SkipSecond) Timer.Measure("second_fingerprint", () => { _ = Identity.AuditEnvelopeContent.Fingerprint(envelope); });
++        var json = Timer.Value("serialize", () => JsonSerializer.Serialize(envelope, _jsonOptions));
++        Timer.Measure("wire_validation_inclusive", () => { Recovery.MeasuredValidator.Read(json, CurrentEnvelopeVersion); });
+         return json;
+     }
+ 

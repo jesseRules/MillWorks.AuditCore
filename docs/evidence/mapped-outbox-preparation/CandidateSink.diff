@@ -1,0 +1,36 @@
+--- src/MillWorks.AuditCore.Services/Sinks/TransactionalOutboxSink.cs
++++ CandidateSink.cs
+@@ -18,9 +18,9 @@
+ /// data when the consumer commits that transaction. Successful publication does not commit
+ /// the consumer transaction or guarantee that the audit record is already queryable.
+ /// </remarks>
+-internal sealed class TransactionalOutboxSink(
++internal sealed class CandidateSink(
+     IAuditOutboxWriter outboxWriter,
+-    ILogger<TransactionalOutboxSink> logger,
++    ILogger<CandidateSink> logger,
+     IAuditEnvelopeWriteAuthorization? authorization = null)
+     : IAuditSink
+ {
+@@ -100,7 +100,7 @@
+             if (envelope is null)
+                 throw new ArgumentException($"Batch entry at index {index} must not be null.", nameof(envelopes));
+ 
+-            rows.Add((SerializeValidated(envelope), CurrentEnvelopeVersion, ExtractIdempotencyKey(envelope)));
++            rows.Add((SerializeValidated(envelope, alreadyFingerprinted: true), CurrentEnvelopeVersion, ExtractIdempotencyKey(envelope)));
+         }
+ 
+         await using var permit = await AuditEnvelopeWriteAuthority.AcquireAsync(authorization, envelopes, cancellationToken);
+@@ -121,10 +121,10 @@
+             throw new InvalidOperationException("The configured outbox writer must implement IAuditIdentityAwareOutboxWriter.");
+     }
+ 
+-    private static string SerializeValidated(AuditEnvelope envelope)
++    private static string SerializeValidated(AuditEnvelope envelope, bool alreadyFingerprinted = false)
+     {
+         Identity.AuditEnvelopeContent.Validate(envelope);
+-        _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
++        if (!alreadyFingerprinted) _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
+         var json = JsonSerializer.Serialize(envelope, _jsonOptions);
+         Recovery.QueuedEnvelopeValidator.Read(json, CurrentEnvelopeVersion);
+         return json;

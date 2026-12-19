@@ -1,0 +1,53 @@
+{
+  "totals": {
+    "control": {
+      "statements": 3,
+      "reads": 3
+    },
+    "AuditEnvelopeIdentities": {
+      "statements": 24,
+      "reads": 2
+    },
+    "AuditOutbox": {
+      "statements": 24,
+      "reads": 13
+    },
+    "TemporalForecastArtifacts": {
+      "statements": 24,
+      "reads": 27
+    }
+  },
+  "index_targets": {
+    "control": {
+      "IX_PageControl_K": 3
+    },
+    "AuditEnvelopeIdentities": {
+      "IX_AuditEnvelopeIdentities_TenantId": 1,
+      "PK_AuditEnvelopeIdentities": 1
+    },
+    "AuditOutbox": {
+      "PK_AuditOutbox": 9,
+      "IX_AuditOutbox_Claimable": 1,
+      "IX_AuditOutbox_CreatedAt": 1,
+      "IX_AuditOutbox_Status": 1,
+      "PFS_PAGE": 1
+    },
+    "TemporalForecastArtifacts": {
+      "PK_TemporalForecastArtifacts": 26,
+      "IX_TemporalForecastArtifacts_OwnerKey_ScopeKind_SourceTenantId_CreatedAt": 1
+    }
+  },
+  "control_reads": {
+    "00": 2,
+    "01": 1,
+    "02": 0
+  },
+  "outside": 25,
+  "paired_ms": 1.121550000000001,
+  "quartiles": [
+    0.18802500000000144,
+    1.121550000000001,
+    1.557350000000001
+  ],
+  "slower": 9
+}

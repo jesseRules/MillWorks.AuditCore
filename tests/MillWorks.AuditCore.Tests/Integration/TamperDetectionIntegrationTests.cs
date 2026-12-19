@@ -10,6 +10,7 @@ using MillWorks.AuditCore.EntityFramework.Repositories;
 using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 using MillWorks.AuditCore.Services.Interfaces;
 using MillWorks.AuditCore.Services.TamperDetection;
+using MillWorks.AuditCore.Services.TamperDetection.Interfaces;
 using MillWorks.AuditCore.Tests.Helpers;
 
 namespace MillWorks.AuditCore.Tests.Integration;
@@ -196,6 +197,39 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
 
         // Assert
         Assert.That(isValid, Is.True);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task VerifyScopedEventHonorsExactScopeAndDoesNotRecordTamperAlerts(bool matchingEvidence)
+    {
+        using var context = CreateContext();
+        var security = new Mock<IAuditSecurityEventService>();
+        security.Setup(s => s.RecordEventAsync(It.IsAny<SecurityEventDto>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SecurityEventDto());
+        var service = CreateService(new AuditEventRepository(context), new AuditIntegrityRepository(context), security.Object);
+
+        var evt = CreateAuditEvent();
+        evt.TenantId = Guid.NewGuid();
+        await context.AuditEvents.AddAsync(evt);
+        await context.SaveChangesAsync();
+        if (!matchingEvidence)
+            evt.JsonData = """{"action":"different fixture evidence"}""";
+        await SeedIntegrityRecordAsync(context, evt, sequenceNumber: 1);
+        context.ChangeTracker.Clear();
+
+        var target = new AuditEventIntegrityTarget(evt.TenantId.Value, evt.EventId, evt.EntityType!, evt.EntityId!, evt.EventType);
+        Assert.That(await service.VerifyAsync(target with { TenantId = Guid.NewGuid() }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EntityId = Guid.NewGuid().ToString("D") }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EntityType = "Other" }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EventType = "Other.Created" }), Is.Null);
+        Assert.That(await service.VerifyAsync(target), Is.EqualTo(matchingEvidence));
+        security.VerifyNoOtherCalls();
+
+        Assert.That(await service.VerifyIntegrityAsync(evt.EventId), Is.EqualTo(matchingEvidence));
+        security.Verify(s => s.RecordEventAsync(
+            It.Is<SecurityEventDto>(alert => alert.RelatedAuditEventId == evt.EventId), It.IsAny<CancellationToken>()),
+            matchingEvidence ? Times.Never() : Times.Once());
     }
 
     [Test]

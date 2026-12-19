@@ -17,6 +17,14 @@ public interface IArchiveRecordRepository : IRepository<AuditArchiveRecordEntity
     Task<AuditArchiveRecordEntity?>
         GetByArchiveIdAsync(string archiveId, CancellationToken cancellationToken = default);
 
+    /// <summary>Finds an archive only when its recorded ownership matches the specified tenant.</summary>
+    Task<AuditArchiveRecordEntity?> GetTenantArchiveAsync(Guid tenantId, string archiveId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Lists a tenant's archives in descending creation order, excluding unknown ownership.</summary>
+    Task<List<AuditArchiveRecordEntity>> GetTenantArchivesAsync(Guid tenantId,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Gets all archive records ordered by creation date (newest first)
     /// </summary>
