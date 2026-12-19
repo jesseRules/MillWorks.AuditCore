@@ -1,4 +1,5 @@
 using System.Text;
+using MillWorks.AuditCore.Abstractions.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using MillWorks.AuditCore.Abstractions.Dto;
 using MillWorks.AuditCore.EntityFramework.Data;
@@ -86,7 +87,7 @@ public sealed class TamperChain10kSqlServerTests : SqlServerTestBase
         await using (var verifyContext = CreateContext())
         {
             var verifyService = CreateService(verifyContext);
-            result = await verifyService.VerifyChainIntegrityAsync(startDate: null, endDate: null);
+            result = await verifyService.VerifyChainIntegrityAsync(AuditChainScope.System, startDate: null, endDate: null);
         }
 
         Assert.Multiple(() =>

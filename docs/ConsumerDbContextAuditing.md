@@ -357,6 +357,16 @@ version and rerun the integration suite at
   matches forensic expectations (one chronological history) but adds contention
   on the chain lock. Per-consumer chains are forensically weaker and complicate
   cross-context correlation.
+
+  **Resolved 2026-12-19 (Jesse's decision, MW-AUDITCORE-057).** The chain is not
+  split per DbContext, but it is no longer global either: there is one chain per
+  tenant plus one system chain for events with no tenant, whichever DbContext
+  produced the event. A single global chain could only be verified by someone
+  allowed to see every tenant's rows, which left a tenant's own administrators
+  unable to verify their tenant's history. The forensic weakness noted above
+  is real for separate chains: deleting a whole chain, or its newest rows, is not
+  visible from inside that chain. Recording tenant chain heads in the system
+  chain addresses it and is tracked as MW-AUDITCORE-058.
 - **HMAC key scope.** Same key for all consumers, or per-consumer subkeys derived
   from the master? Per-consumer subkeys would let a forensics team verify a
   Compliance-only chain without trusting the general HMAC, but the builder API

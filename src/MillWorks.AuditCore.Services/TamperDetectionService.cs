@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using MillWorks.AuditCore.Abstractions.Dto;
 using MillWorks.AuditCore.Abstractions.Canonicalization;
+using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.EntityFramework.Entities;
 using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 using MillWorks.AuditCore.Services.Interfaces;
@@ -19,9 +20,11 @@ using MillWorks.Cryptography.Signing;
 namespace MillWorks.AuditCore.Services.TamperDetection;
 
 /// <summary>
-/// Tamper detection service for audit events. Cross-process serialization of the
-/// hash-chain append happens via a SQL Server <c>sp_getapplock</c> bound to the
-/// write transaction (see <see cref="IAuditIntegrityRepository.AcquireAppendLockAsync"/>).
+/// Tamper detection service for audit events. There is one hash chain per tenant plus one system
+/// chain for events with no tenant (see <see cref="AuditChainScope"/>); an event's chain is derived
+/// from its tenant id. Cross-process serialization of each chain's append happens via a per-chain
+/// SQL Server <c>sp_getapplock</c> bound to the write transaction
+/// (see <see cref="IAuditIntegrityRepository.AcquireAppendLockAsync"/>).
 /// </summary>
 /// <remarks>
 /// The cryptographic primitives are delegated to <c>MillWorks.Cryptography</c>: SHA-256 event hash
@@ -36,8 +39,20 @@ namespace MillWorks.AuditCore.Services.TamperDetection;
 /// </remarks>
 public sealed class TamperDetectionService : ITamperDetectionService, IAuditEventIntegrityReadService
 {
-    /// <summary>The tenant scope for integrity signing keys. Audit integrity is a single global chain.</summary>
+    /// <summary>
+    /// The key scope for integrity signing keys. Chains are per tenant, but every chain is signed with
+    /// the same global integrity keys; a record is tied to its chain by the chain id in the signed input.
+    /// </summary>
     private static readonly KeyScope IntegrityKeyScope = KeyScope.Global;
+
+    /// <summary>Domain-separation label that starts the signed input of chain-bound records.</summary>
+    private const string ChainBoundInputLabel = "audit-integrity-chain-v4";
+
+    /// <summary>Reason reported when an integrity record is not in the chain its event belongs to.</summary>
+    public const string ChainMismatchReason = "Integrity record is not in the chain its event belongs to";
+
+    /// <summary>Alert type reported by <see cref="DetectTamperingAsync"/> for <see cref="ChainMismatchReason"/>.</summary>
+    public const string ChainMismatchAlertType = "Chain Mismatch";
 
     /// <summary>
     /// Audit event repository
@@ -92,7 +107,9 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     /// <c>sp_getapplock</c> (e.g. SQLite in tests). On SQL Server the cross-process
     /// applock is the sole serializer — holding this semaphore there would make the
     /// applock look correct in single-process tests even when the applock itself was
-    /// removed or broken, turning the regression test into a false positive. Static
+    /// removed or broken, turning the regression test into a false positive. It stays one
+    /// semaphore for all chains: these providers have a single writer anyway, so a per-chain
+    /// semaphore would only trade waiting for busy-database errors. Static
     /// because TamperDetectionService is Scoped — an instance lock would be private to
     /// each request and provide zero mutual exclusion across concurrent saves.
     /// </summary>
@@ -135,9 +152,10 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     }
 
     /// <summary>
-    /// Creates an integrity record for a given audit event. The read-modify-write of the
-    /// hash chain is serialized cross-process by <c>sp_getapplock</c> bound to the write
-    /// transaction (see <see cref="IAuditIntegrityRepository.AcquireAppendLockAsync"/>).
+    /// Creates an integrity record for a given audit event in the chain derived from the event's
+    /// tenant. The read-modify-write of that chain is serialized cross-process by a per-chain
+    /// <c>sp_getapplock</c> bound to the write transaction
+    /// (see <see cref="IAuditIntegrityRepository.AcquireAppendLockAsync"/>).
     /// </summary>
     public async Task<AuditIntegrityDto> CreateIntegrityRecordAsync(
         AuditIntegrityDto auditEvent,
@@ -149,6 +167,10 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         // on event data, not on chain state. HMAC and digital signature are computed INSIDE
         // the lock because they now include chain metadata (previousHash, sequenceNumber,
         // trustedTimestamp) that isn't known until after we read the chain head.
+        ArgumentNullException.ThrowIfNull(auditEvent);
+
+        // The chain is derived from the event's tenant, never chosen by the caller.
+        var chainId = AuditChainScope.ForEvent(auditEvent.TenantId).ChainId;
         var eventHash = ComputeEventHash(auditEvent);
         var checksum = ComputeChecksum(auditEvent);
         var algorithmVersion = AuditCanonicalizer.CurrentVersion;
@@ -193,10 +215,10 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                     {
                         // sp_getapplock @LockOwner='Transaction' — cross-process serializer.
                         // No-op on non-SQL-Server providers; the outer semaphore covers them.
-                        await _auditIntegrityRepository.AcquireAppendLockAsync(cancellationToken);
+                        await _auditIntegrityRepository.AcquireAppendLockAsync(chainId, cancellationToken);
 
                         var previousIntegrity =
-                            await _auditIntegrityRepository.GetLatestBySequenceAsync(cancellationToken);
+                            await _auditIntegrityRepository.GetLatestBySequenceAsync(chainId, cancellationToken);
                         var previousHash = previousIntegrity?.EventHash;
                         var nextSequence = (previousIntegrity?.SequenceNumber ?? 0) + 1;
 
@@ -208,16 +230,17 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                         // HMAC and digital signature are computed inside the lock because
                         // they now bind the event to its chain position. Each carries the id of the
                         // signing key that produced it so verification reselects the exact key.
-                        var hmac = await ComputeHmacAsync(
-                            eventHash, previousHash, nextSequence, timestamp, cancellationToken);
+                        var bindingInput = BuildChainBindingInput(
+                            algorithmVersion, chainId, eventHash, previousHash, nextSequence, timestamp);
+                        var hmac = await ComputeHmacAsync(bindingInput, cancellationToken);
                         var signature = enableDigitalSignatures
-                            ? await CreateDigitalSignatureAsync(
-                                eventHash, previousHash, nextSequence, timestamp, cancellationToken)
+                            ? await CreateDigitalSignatureAsync(bindingInput, cancellationToken)
                             : (Signature: (string?)null, KeyId: (string?)null);
 
                         pendingIntegrity = new AuditIntegrityEntity
                         {
                             EventId = auditEvent.EventId,
+                            ChainId = chainId,
                             EventHash = eventHash,
                             PreviousEventHash = previousHash,
                             TrustedTimestamp = timestamp,
@@ -266,10 +289,10 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                 }
 
                 _logger.LogDebug(
-                    "Created integrity record for event {EventId} with sequence {SequenceNumber} (attempt {Attempt})",
-                    auditEvent.EventId, committed!.SequenceNumber, attempt);
+                    "Created integrity record for event {EventId} in chain {ChainId} with sequence {SequenceNumber} (attempt {Attempt})",
+                    auditEvent.EventId, chainId, committed!.SequenceNumber, attempt);
 
-                return new AuditIntegrityDto { EventId = committed.EventId };
+                return new AuditIntegrityDto { EventId = committed.EventId, ChainId = committed.ChainId };
             }
             catch (DbUpdateException ex)
                 when (DuplicateKeyDetector.IsDuplicateKey(ex) || DeadlockDetector.IsDeadlock(ex))
@@ -313,9 +336,10 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
 
     /// <summary>
     /// Creates integrity records for a batch of audit events atomically.
-    /// Pre-computes per-event hashes outside the append lock, then acquires the lock once
-    /// to read the latest sequence and build the entire chain in memory before a single bulk write.
-    /// HMAC and digital signature are computed inside the lock because they now include chain metadata.
+    /// Pre-computes per-event hashes outside the append locks, groups the events by chain, then takes
+    /// every affected chain's lock in one fixed order, reads each chain head and builds each chain's new
+    /// links in memory before a single bulk write. Within a chain the input order is kept.
+    /// HMAC and digital signature are computed inside the locks because they include chain metadata.
     /// </summary>
     public async Task<IReadOnlyList<AuditIntegrityDto>> CreateIntegrityRecordBatchAsync(
         IReadOnlyList<AuditIntegrityDto> auditEvents,
@@ -342,11 +366,26 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         // event data. HMAC and digital signature are computed INSIDE the lock because they
         // now include chain metadata (previousHash, sequenceNumber, trustedTimestamp).
         var precomputed = new (string EventHash, string Checksum)[auditEvents.Count];
+        var indexesByChain = new Dictionary<Guid, List<int>>();
         for (int i = 0; i < auditEvents.Count; i++)
         {
             var evt = auditEvents[i];
             precomputed[i] = (ComputeEventHash(evt), ComputeChecksum(evt));
+
+            var eventChainId = AuditChainScope.ForEvent(evt.TenantId).ChainId;
+            if (!indexesByChain.TryGetValue(eventChainId, out var indexes))
+            {
+                indexesByChain[eventChainId] = indexes = [];
+            }
+
+            indexes.Add(i);
         }
+
+        // One fixed lock order for every writer (ordinal order of the lock resource name), so two
+        // batches that share chains can never hold each other's locks in opposite order and deadlock.
+        var chainGroups = indexesByChain
+            .OrderBy(static group => group.Key.ToString("N"), StringComparer.Ordinal)
+            .ToList();
 
         // Semaphore is a fallback for providers without applock support — see the
         // per-event method for the rationale.
@@ -373,49 +412,57 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                     {
                         // sp_getapplock @LockOwner='Transaction' — cross-process serializer.
                         // No-op on non-SQL-Server providers; the outer semaphore covers them.
-                        await _auditIntegrityRepository.AcquireAppendLockAsync(cancellationToken);
+                        foreach (var (lockChainId, _) in chainGroups)
+                        {
+                            await _auditIntegrityRepository.AcquireAppendLockAsync(lockChainId, cancellationToken);
+                        }
 
-                        var previousIntegrity =
-                            await _auditIntegrityRepository.GetLatestBySequenceAsync(cancellationToken);
-                        string? previousHash = previousIntegrity?.EventHash;
-                        long baseSequence = previousIntegrity?.SequenceNumber ?? 0;
-
-                        // Capture timestamp inside the lock to ensure monotonic ordering
-                        // with sequence numbers (#8).
+                        // Capture timestamp inside the locks to ensure monotonic ordering
+                        // with sequence numbers in every affected chain (#8).
                         var timestamp = _timeProvider.GetUtcNow();
 
                         var entities = new List<AuditIntegrityEntity>(auditEvents.Count);
-                        for (int i = 0; i < auditEvents.Count; i++)
+                        foreach (var (chainId, indexes) in chainGroups)
                         {
-                            var sequenceNumber = baseSequence + 1 + i;
+                            var previousIntegrity =
+                                await _auditIntegrityRepository.GetLatestBySequenceAsync(chainId, cancellationToken);
+                            string? previousHash = previousIntegrity?.EventHash;
+                            long sequenceNumber = previousIntegrity?.SequenceNumber ?? 0;
 
-                            // HMAC and digital signature bind the event to its chain position; each
-                            // carries the id of the signing key that produced it.
-                            var hmac = await ComputeHmacAsync(
-                                precomputed[i].EventHash, previousHash, sequenceNumber, timestamp, cancellationToken);
-                            var signature = enableDigitalSignatures
-                                ? await CreateDigitalSignatureAsync(
-                                    precomputed[i].EventHash, previousHash, sequenceNumber, timestamp, cancellationToken)
-                                : (Signature: (string?)null, KeyId: (string?)null);
-
-                            var entity = new AuditIntegrityEntity
+                            foreach (var i in indexes)
                             {
-                                EventId = auditEvents[i].EventId,
-                                EventHash = precomputed[i].EventHash,
-                                PreviousEventHash = previousHash,
-                                TrustedTimestamp = timestamp,
-                                SequenceNumber = sequenceNumber,
-                                HmacSignature = hmac.Signature,
-                                HmacKeyId = hmac.KeyId,
-                                Checksum = precomputed[i].Checksum,
-                                AlgorithmVersion = algorithmVersion,
-                                DigitalSignature = signature.Signature,
-                                DigitalSignatureKeyId = signature.KeyId
-                            };
-                            entities.Add(entity);
+                                sequenceNumber++;
 
-                            // Chain: next event links to this event's hash
-                            previousHash = entity.EventHash;
+                                // HMAC and digital signature bind the event to its chain and position; each
+                                // carries the id of the signing key that produced it.
+                                var bindingInput = BuildChainBindingInput(
+                                    algorithmVersion, chainId, precomputed[i].EventHash, previousHash,
+                                    sequenceNumber, timestamp);
+                                var hmac = await ComputeHmacAsync(bindingInput, cancellationToken);
+                                var signature = enableDigitalSignatures
+                                    ? await CreateDigitalSignatureAsync(bindingInput, cancellationToken)
+                                    : (Signature: (string?)null, KeyId: (string?)null);
+
+                                var entity = new AuditIntegrityEntity
+                                {
+                                    EventId = auditEvents[i].EventId,
+                                    ChainId = chainId,
+                                    EventHash = precomputed[i].EventHash,
+                                    PreviousEventHash = previousHash,
+                                    TrustedTimestamp = timestamp,
+                                    SequenceNumber = sequenceNumber,
+                                    HmacSignature = hmac.Signature,
+                                    HmacKeyId = hmac.KeyId,
+                                    Checksum = precomputed[i].Checksum,
+                                    AlgorithmVersion = algorithmVersion,
+                                    DigitalSignature = signature.Signature,
+                                    DigitalSignatureKeyId = signature.KeyId
+                                };
+                                entities.Add(entity);
+
+                                // Chain: the next event in this chain links to this event's hash
+                                previousHash = entity.EventHash;
+                            }
                         }
 
                         pendingEntities = entities;
@@ -454,10 +501,14 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                 }
 
                 _logger.LogDebug(
-                    "Created {Count} integrity records in batch (attempt {Attempt})",
-                    auditEvents.Count, attempt);
+                    "Created {Count} integrity records in {ChainCount} chain(s) in batch (attempt {Attempt})",
+                    auditEvents.Count, chainGroups.Count, attempt);
 
-                return auditEvents.Select(static e => new AuditIntegrityDto { EventId = e.EventId }).ToList();
+                return auditEvents.Select(static e => new AuditIntegrityDto
+                {
+                    EventId = e.EventId,
+                    ChainId = AuditChainScope.ForEvent(e.TenantId).ChainId
+                }).ToList();
             }
             catch (DbUpdateException ex)
                 when (DuplicateKeyDetector.IsDuplicateKey(ex) || DeadlockDetector.IsDeadlock(ex))
@@ -545,7 +596,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
             return false;
         }
 
-        return await VerifyIntegrityAsync(auditEvent, integrity, recordAlert, cancellationToken);
+        return await VerifyIntegrityAsync(auditEvent, integrity, recordAlert, cancellationToken) is null;
     }
 
     /// <summary>
@@ -553,7 +604,8 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     /// Avoids re-fetching from the database when the caller already has the data.
     /// Uses constant-time comparison for cryptographic values to prevent timing attacks (#10).
     /// </summary>
-    private async Task<bool> VerifyIntegrityAsync(
+    /// <returns><c>null</c> when the record is valid; otherwise the reason it is not.</returns>
+    private async Task<string?> VerifyIntegrityAsync(
         AuditEventEntity auditEvent,
         AuditIntegrityEntity integrity,
         bool recordAlert,
@@ -561,11 +613,27 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     {
         var eventId = auditEvent.EventId;
 
-        if (integrity.AlgorithmVersion != AuditCanonicalizer.CurrentVersion)
+        // The version before chain binding is still verified under its own input; anything else is unexpected.
+        if (integrity.AlgorithmVersion > AuditCanonicalizer.CurrentVersion ||
+            integrity.AlgorithmVersion < AuditCanonicalizer.ChainBoundVersion - 1)
         {
             _logger.LogWarning(
                 "Integrity record for event {EventId} has unexpected AlgorithmVersion {Version} (expected {Expected})",
                 eventId, integrity.AlgorithmVersion, AuditCanonicalizer.CurrentVersion);
+        }
+
+        // A chain-bound record must be in the chain derived from its event's tenant. A record written
+        // before chain binding is not signed over a chain id, so it is valid only in the system chain,
+        // where the migration put every such record; otherwise it could be moved between chains unnoticed.
+        var expectedChainId = integrity.AlgorithmVersion >= AuditCanonicalizer.ChainBoundVersion
+            ? AuditChainScope.ForEvent(auditEvent.TenantId).ChainId
+            : AuditChainScope.SystemChainId;
+        if (integrity.ChainId != expectedChainId)
+        {
+            _logger.LogError(
+                "Chain mismatch for event {EventId}: integrity record is in chain {ActualChainId}, expected {ExpectedChainId}",
+                eventId, integrity.ChainId, expectedChainId);
+            return await InvalidAsync(ChainMismatchReason);
         }
 
         // Verify event hash (use constant-time comparison to prevent timing attacks)
@@ -612,43 +680,48 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         }
 
         // Verify digital signature if present (now includes chain position metadata)
-        if (string.IsNullOrEmpty(integrity.DigitalSignature)) return true;
+        if (string.IsNullOrEmpty(integrity.DigitalSignature)) return null;
         var signatureValid = await VerifyDigitalSignatureAsync(integrity, cancellationToken);
 
-        if (signatureValid) return true;
+        if (signatureValid) return null;
         _logger.LogError("Digital signature verification failed for event {EventId}", eventId);
         return await InvalidAsync("Digital signature invalid");
 
-        async Task<bool> InvalidAsync(string reason)
+        async Task<string> InvalidAsync(string reason)
         {
             if (recordAlert)
-                await LogTamperAlertAsync(eventId, reason, cancellationToken);
-            return false;
+                await LogTamperAlertAsync(eventId, integrity.ChainId, reason, cancellationToken);
+            return reason;
         }
     }
 
     /// <summary>
-    /// Verifies the integrity of the audit chain within a specified date range.
+    /// Verifies the integrity of one audit chain within a specified date range.
     /// Processes records in pages to avoid loading the entire chain into memory.
     /// </summary>
     public async Task<TamperDetectionResult> VerifyChainIntegrityAsync(
+        AuditChainScope scope,
         DateTimeOffset? startDate = null,
         DateTimeOffset? endDate = null,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(scope);
         const int pageSize = 1000;
+        var chainId = scope.ChainId;
 
         var result = new TamperDetectionResult
         {
+            ChainId = chainId,
             StartDate = startDate ?? DateTimeOffset.MinValue,
             EndDate = endDate ?? _timeProvider.GetUtcNow(),
             VerificationTime = _timeProvider.GetUtcNow()
         };
 
-        result.TotalEvents = await _auditIntegrityRepository.GetCountAsync(startDate, endDate, cancellationToken);
+        result.TotalEvents =
+            await _auditIntegrityRepository.GetCountAsync(chainId, startDate, endDate, cancellationToken);
         string? previousHash = null;
 
-        // Keyset (seek) pagination over the unique SequenceNumber index. OFFSET paging re-sorted the
+        // Keyset (seek) pagination over the unique (ChainId, SequenceNumber) index. OFFSET paging re-sorted the
         // whole window and grew more expensive with each page (quadratic over a high-volume window);
         // seeking past the last sequence number keeps each page a bounded index range read.
         long afterSequence = long.MinValue;
@@ -656,7 +729,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         while (true)
         {
             var page = await _auditIntegrityRepository.GetWithAuditEventsAfterSequenceAsync(
-                startDate, endDate, afterSequence, pageSize, cancellationToken);
+                chainId, startDate, endDate, afterSequence, pageSize, cancellationToken);
 
             if (page.Count == 0)
                 break;
@@ -675,19 +748,23 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                         Reason = "Chain discontinuity detected",
                         DetectedAt = _timeProvider.GetUtcNow()
                     });
-                    _logger.LogError("Chain broken at event {EventId}", integrity.EventId);
+                    _logger.LogError("Chain {ChainId} broken at event {EventId}", chainId, integrity.EventId);
                 }
 
                 // Verify individual event integrity using already-loaded entities (avoids N+1 re-fetches)
                 if (integrity.AuditEvent != null)
                 {
-                    var isValid = await VerifyIntegrityAsync(integrity.AuditEvent, integrity, recordAlert: true, cancellationToken);
-                    if (!isValid)
+                    var failure = await VerifyIntegrityAsync(integrity.AuditEvent, integrity, recordAlert: true, cancellationToken);
+                    if (failure is not null)
                     {
                         result.TamperedEvents.Add(new TamperedEvent
                         {
                             EventId = integrity.EventId,
-                            Reason = "Integrity verification failed",
+                            // A record in the wrong chain is its own finding; other failures keep
+                            // the general reason (the specific one is in the security event).
+                            Reason = failure == ChainMismatchReason
+                                ? ChainMismatchReason
+                                : "Integrity verification failed",
                             DetectedAt = _timeProvider.GetUtcNow()
                         });
                     }
@@ -705,7 +782,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                     _logger.LogError(
                         "Audit event {EventId} missing (integrity record exists but event row was deleted)",
                         integrity.EventId);
-                    await LogTamperAlertAsync(integrity.EventId, "Audit event missing for integrity record", cancellationToken);
+                    await LogTamperAlertAsync(integrity.EventId, chainId, "Audit event missing for integrity record", cancellationToken);
                 }
 
                 previousHash = integrity.EventHash;
@@ -722,35 +799,50 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     }
 
     /// <summary>
-    /// Verifies the integrity of the sequence numbers in the audit records.
+    /// Verifies the integrity of the sequence numbers in one chain.
     /// </summary>
-    public async Task<bool> VerifySequenceIntegrityAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> VerifySequenceIntegrityAsync(AuditChainScope scope,
+        CancellationToken cancellationToken = default)
     {
-        var isValid = await _auditIntegrityRepository.IsSequenceContiguousAsync(cancellationToken);
+        ArgumentNullException.ThrowIfNull(scope);
+
+        var isValid = await _auditIntegrityRepository.IsSequenceContiguousAsync(scope.ChainId, cancellationToken);
         if (!isValid)
         {
-            _logger.LogError("Sequence gap or duplicate detected in audit integrity records");
+            _logger.LogError("Sequence gap or duplicate detected in audit integrity chain {ChainId}", scope.ChainId);
         }
 
         return isValid;
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<AuditChainScope>> ListChainsAsync(AuditChainScope? after, int take,
+        CancellationToken cancellationToken = default)
+    {
+        var chainIds = await _auditIntegrityRepository.GetChainIdsAsync(after?.ChainId, take, cancellationToken);
+        return chainIds.ConvertAll(AuditChainScope.FromChainId);
+    }
+
     /// <summary>
-    /// Detects tampering events within a specified time frame.
+    /// Detects tampering in one chain within a specified time frame.
     /// </summary>
     public async Task<List<TamperAlert>> DetectTamperingAsync(
+        AuditChainScope scope,
         int hoursBack = 24,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(scope);
+
         var alerts = new List<TamperAlert>();
         var checkTime = _timeProvider.GetUtcNow().AddHours(-hoursBack);
 
         // Check for sequence gaps
-        var sequenceValid = await VerifySequenceIntegrityAsync(cancellationToken);
+        var sequenceValid = await VerifySequenceIntegrityAsync(scope, cancellationToken);
         if (!sequenceValid)
         {
             alerts.Add(new TamperAlert
             {
+                ChainId = scope.ChainId,
                 AlertType = "Sequence Gap",
                 Description = "Audit sequence numbers have gaps",
                 DetectedAt = _timeProvider.GetUtcNow(),
@@ -760,11 +852,12 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
 
         // Check chain integrity — this also verifies individual event integrity,
         // so there's no need for a separate per-event loop
-        var chainResult = await VerifyChainIntegrityAsync(checkTime, null, cancellationToken);
+        var chainResult = await VerifyChainIntegrityAsync(scope, checkTime, null, cancellationToken);
         if (chainResult.ChainBroken)
         {
             alerts.Add(new TamperAlert
             {
+                ChainId = scope.ChainId,
                 AlertType = "Chain Broken",
                 Description = "Audit chain integrity compromised",
                 DetectedAt = _timeProvider.GetUtcNow(),
@@ -776,8 +869,11 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         {
             alerts.Add(new TamperAlert
             {
+                ChainId = scope.ChainId,
                 EventId = tamperedEvent.EventId,
-                AlertType = "Integrity Violation",
+                AlertType = tamperedEvent.Reason == ChainMismatchReason
+                    ? ChainMismatchAlertType
+                    : "Integrity Violation",
                 Description = tamperedEvent.Reason,
                 DetectedAt = tamperedEvent.DetectedAt,
                 Severity = TamperSeverity.Critical
@@ -804,6 +900,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         var proof = new
         {
             EventId = eventId,
+            integrity.ChainId,
             integrity.EventHash,
             PreviousHash = integrity.PreviousEventHash,
             Timestamp = integrity.TrustedTimestamp,
@@ -874,13 +971,9 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     /// can reselect the exact key (rotation-safe).
     /// </summary>
     private async Task<(string Signature, string KeyId)> ComputeHmacAsync(
-        string eventHash,
-        string? previousEventHash,
-        long sequenceNumber,
-        DateTimeOffset trustedTimestamp,
+        byte[] input,
         CancellationToken cancellationToken)
     {
-        var input = BuildChainBindingInput(eventHash, previousEventHash, sequenceNumber, trustedTimestamp);
         var envelope = await _hmacSigner.SignAsync(input, IntegrityKeyScope, cancellationToken);
         return (envelope.ValueBase64, envelope.KeyId);
     }
@@ -908,8 +1001,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
             return false;
         }
 
-        var input = BuildChainBindingInput(
-            integrity.EventHash, integrity.PreviousEventHash, integrity.SequenceNumber, integrity.TrustedTimestamp);
+        var input = BuildChainBindingInput(integrity);
         return await _hmacSigner.VerifyAsync(input, envelope, IntegrityKeyScope, cancellationToken);
     }
 
@@ -919,10 +1011,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     /// Returns <c>(null, null)</c> when digital signatures are disabled.
     /// </summary>
     private async Task<(string? Signature, string? KeyId)> CreateDigitalSignatureAsync(
-        string eventHash,
-        string? previousEventHash,
-        long sequenceNumber,
-        DateTimeOffset trustedTimestamp,
+        byte[] input,
         CancellationToken cancellationToken)
     {
         if (_signatureSigner is null)
@@ -930,7 +1019,6 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
             return (null, null);
         }
 
-        var input = BuildChainBindingInput(eventHash, previousEventHash, sequenceNumber, trustedTimestamp);
         var envelope = await _signatureSigner.SignAsync(input, IntegrityKeyScope, cancellationToken);
         return (envelope.ValueBase64, envelope.KeyId);
     }
@@ -965,18 +1053,22 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
             return false;
         }
 
-        var input = BuildChainBindingInput(
-            integrity.EventHash, integrity.PreviousEventHash, integrity.SequenceNumber, integrity.TrustedTimestamp);
+        var input = BuildChainBindingInput(integrity);
         return await _signatureSigner.VerifyAsync(input, envelope, IntegrityKeyScope, cancellationToken);
     }
 
     /// <summary>
-    /// Builds the length-prefixed byte buffer that binds an event to its chain position
-    /// (eventHash, previousEventHash, sequenceNumber, normalized trusted timestamp). This framing is
-    /// audit-domain logic; the signers compute the HMAC / RSA-PSS over the buffer. Length-prefixing
-    /// prevents concatenation ambiguity (e.g. "A|B|C" vs "A|B" + "|C").
+    /// Builds the length-prefixed byte buffer that binds an event to its chain and position.
+    /// From <see cref="AuditCanonicalizer.ChainBoundVersion"/> on, the input is a version label, the
+    /// chain id, then eventHash, previousEventHash, sequenceNumber and the normalized trusted timestamp,
+    /// so a record cannot be verified in another chain or under another version's framing. Earlier
+    /// versions sign only the last four fields and are reproduced exactly so their records keep
+    /// verifying. This framing is audit-domain logic; the signers compute the HMAC / RSA-PSS over the
+    /// buffer. Length-prefixing prevents concatenation ambiguity (e.g. "A|B|C" vs "A|B" + "|C").
     /// </summary>
     private static byte[] BuildChainBindingInput(
+        int algorithmVersion,
+        Guid chainId,
         string eventHash,
         string? previousEventHash,
         long sequenceNumber,
@@ -986,12 +1078,26 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         var previous = previousEventHash ?? string.Empty;
 
         var writer = new ArrayBufferWriter<byte>();
+        if (algorithmVersion >= AuditCanonicalizer.ChainBoundVersion)
+        {
+            AppendLengthPrefixed(writer, ChainBoundInputLabel);
+            AppendLengthPrefixed(writer, chainId.ToString("N"));
+        }
+
         AppendLengthPrefixed(writer, eventHash);
         AppendLengthPrefixed(writer, previous);
         AppendLengthPrefixed(writer, sequenceNumber.ToString(CultureInfo.InvariantCulture));
         AppendLengthPrefixed(writer, timestampString);
         return writer.WrittenSpan.ToArray();
     }
+
+    /// <summary>
+    /// Rebuilds the signed input of a stored record under the algorithm version recorded on it.
+    /// </summary>
+    private static byte[] BuildChainBindingInput(AuditIntegrityEntity integrity) =>
+        BuildChainBindingInput(
+            integrity.AlgorithmVersion, integrity.ChainId, integrity.EventHash, integrity.PreviousEventHash,
+            integrity.SequenceNumber, integrity.TrustedTimestamp);
 
     /// <summary>
     /// Appends the UTF-8 bytes of <paramref name="value"/> to <paramref name="writer"/>.
@@ -1034,10 +1140,12 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     /// Logs a tamper alert to the security event system
     /// </summary>
     /// <param name="eventId"></param>
+    /// <param name="chainId">The chain of the integrity record the alert is about.</param>
     /// <param name="reason"></param>
     /// <param name="cancellationToken"></param>
     private async Task LogTamperAlertAsync(
         Guid eventId,
+        Guid chainId,
         string reason,
         CancellationToken cancellationToken)
     {
@@ -1052,6 +1160,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
                 Details = new Dictionary<string, object?>
                 {
                     ["EventId"] = eventId,
+                    ["ChainId"] = chainId,
                     ["Reason"] = reason,
                     ["DetectionMethod"] = "Integrity Verification",
                     ["Timestamp"] = _timeProvider.GetUtcNow()

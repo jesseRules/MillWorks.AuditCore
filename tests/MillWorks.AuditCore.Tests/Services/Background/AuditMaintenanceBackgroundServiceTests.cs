@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using MillWorks.AuditCore.Abstractions.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MillWorks.AuditCore.Abstractions.Dto;
@@ -16,6 +17,8 @@ public class AuditMaintenanceBackgroundServiceTests
     private Mock<IAuditComplianceService> _mockComplianceService = null!;
     private Mock<IAuditArchivalService> _mockArchivalService = null!;
     private Mock<ITamperDetectionService> _mockTamperService = null!;
+    private static readonly AuditChainScope _tenantChain =
+        AuditChainScope.ForTenant(Guid.Parse("7b1f3c52-0c1e-4b57-9a65-2f1d3e4a5b6c"));
     private Mock<ILogger<AuditMaintenanceBackgroundService>> _mockLogger = null!;
 
     [SetUp]
@@ -40,7 +43,11 @@ public class AuditMaintenanceBackgroundServiceTests
             .Returns(Task.CompletedTask);
 
         _mockTamperService
-            .Setup(x => x.DetectTamperingAsync(24, It.IsAny<CancellationToken>()))
+            .Setup(x => x.ListChainsAsync(null, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([AuditChainScope.System, _tenantChain]);
+
+        _mockTamperService
+            .Setup(x => x.DetectTamperingAsync(It.IsAny<AuditChainScope>(), 24, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         _mockMaintenanceService
@@ -80,7 +87,10 @@ public class AuditMaintenanceBackgroundServiceTests
         _mockArchivalService.Verify(x => x.ArchiveAuditEventsAsync(It.IsAny<DateTimeOffset>(), null, It.IsAny<CancellationToken>()), Times.Once);
         _mockMaintenanceService.Verify(x => x.CleanupOldAuditEventsAsync(365, It.IsAny<CancellationToken>()), Times.Once);
         _mockComplianceService.Verify(x => x.ApplyRetentionPolicyAsync(It.IsAny<CancellationToken>()), Times.Once);
-        _mockTamperService.Verify(x => x.DetectTamperingAsync(24, It.IsAny<CancellationToken>()), Times.Once);
+        // Every listed chain is checked once: the system chain and the tenant chain.
+        _mockTamperService.Verify(x => x.DetectTamperingAsync(AuditChainScope.System, 24, It.IsAny<CancellationToken>()), Times.Once);
+        _mockTamperService.Verify(x => x.DetectTamperingAsync(_tenantChain, 24, It.IsAny<CancellationToken>()), Times.Once);
+        _mockTamperService.Verify(x => x.DetectTamperingAsync(It.IsAny<AuditChainScope>(), 24, It.IsAny<CancellationToken>()), Times.Exactly(2));
         _mockMaintenanceService.Verify(x => x.OptimizeAuditTablesAsync(It.IsAny<CancellationToken>()), Times.Once);
         _mockMaintenanceService.Verify(x => x.GetAuditStatisticsAsync(It.IsAny<CancellationToken>()), Times.Once);
         Assert.That(GetLogMessages(), Has.Some.Contains("cycle 1 completed").IgnoreCase);

@@ -16,6 +16,14 @@ public sealed class TamperAlert
     public Guid? EventId { get; set; }
 
     /// <summary>
+    /// The integrity chain the alert is about: the tenant id for a tenant chain,
+    /// <see cref="Guid.Empty"/> for the system chain.
+    /// </summary>
+    [Display(Name = "Chain ID")]
+    [JsonPropertyName("chain_id")]
+    public Guid ChainId { get; set; }
+
+    /// <summary>
     /// Type of tampering alert (e.g., "hash_mismatch", "chain_break", "missing_event").
     /// </summary>
     [Required]

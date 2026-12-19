@@ -17,52 +17,57 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     Task<AuditIntegrityEntity?> GetByEventIdAsync(Guid eventId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets the latest audit integrity record by sequence number.
+    /// Gets the head of one chain: its record with the highest sequence number, or <c>null</c> when the
+    /// chain has no records yet.
     /// </summary>
+    /// <param name="chainId">The chain to read (<c>AuditChainScope.ChainId</c>).</param>
     /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    Task<AuditIntegrityEntity?> GetLatestBySequenceAsync(CancellationToken cancellationToken = default);
+    Task<AuditIntegrityEntity?> GetLatestBySequenceAsync(Guid chainId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets audit integrity records within a sequence number range.
+    /// Gets one chain's audit integrity records within a sequence number range.
     /// </summary>
+    /// <param name="chainId">The chain to read.</param>
     /// <param name="startSequence"></param>
     /// <param name="endSequence"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    Task<IEnumerable<AuditIntegrityEntity>> GetBySequenceRangeAsync(long startSequence, long endSequence,
-        CancellationToken cancellationToken = default);
+    Task<IEnumerable<AuditIntegrityEntity>> GetBySequenceRangeAsync(Guid chainId, long startSequence,
+        long endSequence, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Validates the integrity chain by checking hash linkage between consecutive records.
+    /// Validates one chain by checking hash linkage between consecutive records.
     /// Returns a detailed result that distinguishes "no data" from "valid" and validates
     /// boundary sequence numbers against the requested range.
     /// </summary>
+    /// <param name="chainId">The chain to validate.</param>
     /// <param name="startSequence"></param>
     /// <param name="endSequence"></param>
     /// <param name="cancellationToken"></param>
     /// <returns>A result containing validity status and details about any issues found.</returns>
     Task<ChainValidationResult> ValidateIntegrityChainWithDetailsAsync(
+        Guid chainId,
         long startSequence,
         long endSequence,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Validates the integrity chain by checking hash linkage between consecutive records.
+    /// Validates one chain by checking hash linkage between consecutive records.
     /// Legacy method - use <see cref="ValidateIntegrityChainWithDetailsAsync"/> for boundary validation.
     /// </summary>
+    /// <param name="chainId">The chain to validate.</param>
     /// <param name="startSequence"></param>
     /// <param name="endSequence"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    Task<bool> ValidateIntegrityChainAsync(long startSequence, long endSequence,
+    Task<bool> ValidateIntegrityChainAsync(Guid chainId, long startSequence, long endSequence,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns MAX(SequenceNumber) + 1 across the integrity table. Safe under the integrity
+    /// Returns MAX(SequenceNumber) + 1 within one chain (1 for an empty chain). Safe under that chain's
     /// append lock held by <c>TamperDetectionService</c>; not safe to call outside that lock.
     /// </summary>
-    Task<long> GetNextSequenceNumberAsync(CancellationToken cancellationToken = default);
+    Task<long> GetNextSequenceNumberAsync(Guid chainId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// True when <see cref="AcquireAppendLockAsync"/> takes a real cross-process lock on
@@ -73,10 +78,12 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     bool SupportsCrossProcessAppendLock { get; }
 
     /// <summary>
-    /// Acquires an exclusive database-level lock named <c>audit:integrity:append</c> bound to
-    /// the current transaction. Serializes hash-chain appends across every process talking
+    /// Acquires an exclusive database-level lock named <c>audit:integrity:append:{chainId:N}</c> bound
+    /// to the current transaction. Serializes appends to one chain across every process talking
     /// to the same database, removing the duplicate-key race on
-    /// <c>AuditIntegrity.SequenceNumber</c>.
+    /// (<c>ChainId</c>, <c>SequenceNumber</c>). Appends to different chains do not wait on each other.
+    /// A caller that appends to several chains in one transaction must take the locks in one fixed
+    /// order so two such callers cannot deadlock.
     /// <para>
     /// On SQL Server, uses <c>sp_getapplock</c> with <c>LockOwner='Transaction'</c>; the lock
     /// auto-releases when the enclosing transaction commits, rolls back, or the connection
@@ -89,7 +96,7 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     /// <exception cref="InvalidOperationException">No active transaction.</exception>
     /// <exception cref="TimeoutException"><c>sp_getapplock</c> returned a negative code
     /// (timeout, cancel, deadlock, or parameter fault).</exception>
-    Task AcquireAppendLockAsync(CancellationToken cancellationToken = default);
+    Task AcquireAppendLockAsync(Guid chainId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Gets audit integrity records by algorithm version.
@@ -111,19 +118,21 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
         DateTimeOffset endDate, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets audit integrity records with their associated audit events ordered by sequence number.
+    /// Gets one chain's audit integrity records with their associated audit events ordered by sequence number.
     /// </summary>
+    /// <param name="chainId">The chain to read.</param>
     /// <param name="startDate"></param>
     /// <param name="endDate"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    Task<IEnumerable<AuditIntegrityEntity>> GetWithAuditEventsAsync(DateTimeOffset? startDate = null,
+    Task<IEnumerable<AuditIntegrityEntity>> GetWithAuditEventsAsync(Guid chainId, DateTimeOffset? startDate = null,
         DateTimeOffset? endDate = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets a page of audit integrity records with their associated audit events, ordered by sequence number.
-    /// Use this instead of <see cref="GetWithAuditEventsAsync"/> when the result set may be large.
+    /// Gets a page of one chain's audit integrity records with their associated audit events, ordered by
+    /// sequence number. Use this instead of <see cref="GetWithAuditEventsAsync"/> when the result set may be large.
     /// </summary>
+    /// <param name="chainId">The chain to read.</param>
     /// <param name="startDate">Optional start date filter on TrustedTimestamp.</param>
     /// <param name="endDate">Optional end date filter on TrustedTimestamp.</param>
     /// <param name="skip">Number of records to skip.</param>
@@ -131,6 +140,7 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
     Task<List<AuditIntegrityEntity>> GetWithAuditEventsPagedAsync(
+        Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
         int skip,
@@ -138,22 +148,24 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets the next page of audit integrity records (with their audit events) whose
+    /// Gets the next page of one chain's audit integrity records (with their audit events) whose
     /// <see cref="AuditIntegrityEntity.SequenceNumber"/> is strictly greater than
     /// <paramref name="afterSequenceNumber"/>, ordered by sequence number.
     /// <para>
-    /// Keyset (seek) pagination over the unique <c>IX_AuditIntegrity_SequenceNumber</c> index —
+    /// Keyset (seek) pagination over the unique <c>IX_AuditIntegrity_ChainId_SequenceNumber</c> index —
     /// unlike <see cref="GetWithAuditEventsPagedAsync"/> this stays O(rows) as the caller walks
     /// the chain, with no growing OFFSET cost and no sort. Pass <see cref="long.MinValue"/> for the
     /// first page; then pass the last returned record's sequence number to advance.
     /// </para>
     /// </summary>
+    /// <param name="chainId">The chain to read.</param>
     /// <param name="startDate">Optional start date filter on TrustedTimestamp.</param>
     /// <param name="endDate">Optional end date filter on TrustedTimestamp.</param>
     /// <param name="afterSequenceNumber">Exclusive lower bound on SequenceNumber.</param>
     /// <param name="take">Maximum number of records to return.</param>
     /// <param name="cancellationToken"></param>
     Task<List<AuditIntegrityEntity>> GetWithAuditEventsAfterSequenceAsync(
+        Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
         long afterSequenceNumber,
@@ -161,24 +173,37 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets the count of audit integrity records within an optional date range.
+    /// Gets the count of one chain's audit integrity records within an optional date range.
     /// </summary>
     Task<int> GetCountAsync(
+        Guid chainId,
         DateTimeOffset? startDate = null,
         DateTimeOffset? endDate = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Checks that sequence numbers are distinct and contiguous using database aggregates.
-    /// Empty sequences are valid; the first sequence number need not be 1.
+    /// Checks that one chain's sequence numbers are distinct and contiguous using database aggregates.
+    /// An empty chain is valid; the first sequence number need not be 1.
     /// SQL Server uses a separate read-only SERIALIZABLE transaction, with two-second
     /// commands, at most two transient retries, and a seven-second overall cancellation
     /// deadline. Caller transactions are not reused. Failed/incomplete reads throw;
     /// only a successfully read invalid summary returns false.
     /// </summary>
+    /// <param name="chainId">The chain to check.</param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    Task<bool> IsSequenceContiguousAsync(CancellationToken cancellationToken = default);
+    Task<bool> IsSequenceContiguousAsync(Guid chainId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lists the chains that have at least one integrity record, one page at a time, in the database's
+    /// <c>ChainId</c> order. Pass <c>null</c> for the first page, then the last returned id to advance;
+    /// an empty or short page ends the listing. The system chain is returned like any other chain when it
+    /// has records.
+    /// </summary>
+    /// <param name="afterChainId">Exclusive lower bound, or <c>null</c> to start from the beginning.</param>
+    /// <param name="take">Maximum number of chain ids to return; at least 1.</param>
+    /// <param name="cancellationToken"></param>
+    Task<List<Guid>> GetChainIdsAsync(Guid? afterChainId, int take, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Streams integrity records for the given event IDs in chunks, without buffering the

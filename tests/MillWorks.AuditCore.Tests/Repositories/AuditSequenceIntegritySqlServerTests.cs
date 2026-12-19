@@ -1,4 +1,5 @@
 using System.Data;
+using MillWorks.AuditCore.Abstractions.Models;
 using System.Diagnostics;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -50,8 +51,9 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             CREATE SCHEMA audit;
             """);
         await ExecuteAsync(_testConnection, """
-            CREATE TABLE audit.AuditIntegrity (SequenceNumber bigint NOT NULL);
-            CREATE INDEX IX_SequenceFixture ON audit.AuditIntegrity(SequenceNumber);
+            -- Every fixture row is in the system chain (the ChainId default), as rows are after the ChainId migration.
+            CREATE TABLE audit.AuditIntegrity (SequenceNumber bigint NOT NULL, ChainId uniqueidentifier NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000');
+            CREATE INDEX IX_SequenceFixture ON audit.AuditIntegrity(ChainId, SequenceNumber);
             """);
         await using var connection = new SqlConnection(_testConnection);
         await connection.OpenAsync();
@@ -146,7 +148,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             .Options;
         await using var context = new AuditDbContext(options);
         var timer = Stopwatch.StartNew();
-        var result = await new AuditIntegrityRepository(context).IsSequenceContiguousAsync();
+        var result = await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId);
         timer.Stop();
         var selects = commands.Where(command => command.Contains("SELECT TOP", StringComparison.Ordinal)).ToList();
         Assert.Multiple(() =>
@@ -168,7 +170,12 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         {
             probe.Transaction = instrumentationTransaction;
             var sql = selects.Single();
-            probe.CommandText = "SET STATISTICS IO ON;\n" + sql[sql.IndexOf("SELECT TOP", StringComparison.Ordinal)..];
+            var select = sql[sql.IndexOf("SELECT TOP", StringComparison.Ordinal)..];
+            probe.CommandText = "SET STATISTICS IO ON;\n" + select;
+            // The only parameter of the summary query is the chain id; replay it for the system chain.
+            foreach (var parameterName in System.Text.RegularExpressions.Regex.Matches(select, @"@\w+")
+                         .Select(static match => match.Value).Distinct())
+                probe.Parameters.AddWithValue(parameterName, AuditChainScope.SystemChainId);
             probe.CommandTimeout = 2;
             var summaryRows = 0;
             await using (var reader = await probe.ExecuteReaderAsync())

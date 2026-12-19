@@ -165,15 +165,22 @@ public sealed class ResilientAuditLoggerRetrySqliteTests : SqliteIntegrationFixt
             throw new NotSupportedException();
 
         public Task<TamperDetectionResult> VerifyChainIntegrityAsync(
+            AuditChainScope scope,
             DateTimeOffset? startDate = null,
             DateTimeOffset? endDate = null,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<bool> VerifySequenceIntegrityAsync(CancellationToken cancellationToken = default) =>
+        public Task<bool> VerifySequenceIntegrityAsync(AuditChainScope scope,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<AuditChainScope>> ListChainsAsync(AuditChainScope? after, int take,
+            CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<List<TamperAlert>> DetectTamperingAsync(
+            AuditChainScope scope,
             int hoursBack = 24,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

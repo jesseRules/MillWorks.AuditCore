@@ -1,4 +1,5 @@
 using System.Data;
+using MillWorks.AuditCore.Abstractions.Models;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Text.Json;
@@ -26,7 +27,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
     {
         await SetRcsiAsync(rcsi);
         await SeedOriginalVolumeAsync();
-        await ExecuteAsync(_testConnection, $"DROP INDEX IX_SequenceFixture ON audit.AuditIntegrity; CREATE {(uniqueIndex ? "UNIQUE" : "")} INDEX IX_SequenceFixture ON audit.AuditIntegrity(SequenceNumber);");
+        await ExecuteAsync(_testConnection, $"DROP INDEX IX_SequenceFixture ON audit.AuditIntegrity; CREATE {(uniqueIndex ? "UNIQUE" : "")} INDEX IX_SequenceFixture ON audit.AuditIntegrity(ChainId, SequenceNumber);");
         try
         {
             var connectionString = new SqlConnectionStringBuilder(_testConnection) { Pooling = pooling }.ConnectionString;
@@ -34,7 +35,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             await using var context = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
                 .UseSqlServer(connectionString).AddInterceptors(capture).Options);
             var repository = new AuditIntegrityRepository(context);
-            Assert.That(await repository.IsSequenceContiguousAsync(), Is.True);
+            Assert.That(await repository.IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.True);
             var originalSql = capture.Sql!;
             var tableSql = originalSql.Replace("FROM [audit].[AuditIntegrity] AS [a]",
                 "FROM [audit].[AuditIntegrity] AS [a] WITH (TABLOCK)", StringComparison.Ordinal);
@@ -57,12 +58,13 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
                 var name = names[(iteration + names.Length + offset) % names.Length];
                 var timer = Stopwatch.StartNew();
                 if (name == "protected_ef")
-                    Assert.That(await repository.IsSequenceContiguousAsync(), Is.True);
+                    Assert.That(await repository.IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.True);
                 else if (name == "original_unprotected_ef")
                     Assert.That(await ProfileOriginalAggregateAsync(context), Is.True);
                 else
                     await ProfileRawSummaryAsync(connectionString,
-                        name == "serializable_raw" ? originalSql : name == "serializable_grouped_raw" ? groupedSql : tableSql);
+                        name == "serializable_raw" ? originalSql : name == "serializable_grouped_raw" ? groupedSql : tableSql,
+                        name == "serializable_grouped_raw" ? [] : capture.Parameters);
                 timer.Stop();
                 if (iteration >= 0) samples[name].Add(timer.Elapsed.TotalMilliseconds);
             }
@@ -75,14 +77,15 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             TestContext.Out.WriteLine(JsonSerializer.Serialize(new { rcsi, pooling, uniqueIndex, rows = 217719, output },
                 new JsonSerializerOptions { WriteIndented = true }));
             foreach (var (name, sql) in new[] { ("row_locks", originalSql), ("table_lock", tableSql), ("grouped", groupedSql) })
-                await RetainSummaryPlanAsync(connectionString, sql, $"rcsi-{rcsi}-pool-{pooling}-unique-{uniqueIndex}-{name}");
+                await RetainSummaryPlanAsync(connectionString, sql, name == "grouped" ? [] : capture.Parameters,
+                    $"rcsi-{rcsi}-pool-{pooling}-unique-{uniqueIndex}-{name}");
         }
         finally
         {
             // Keep corruption fixtures valid if a wider test selection also runs this profile.
             SqlConnection.ClearAllPools();
             await ExecuteAsync(_testConnection,
-                "DROP INDEX IX_SequenceFixture ON audit.AuditIntegrity; CREATE INDEX IX_SequenceFixture ON audit.AuditIntegrity(SequenceNumber);");
+                "DROP INDEX IX_SequenceFixture ON audit.AuditIntegrity; CREATE INDEX IX_SequenceFixture ON audit.AuditIntegrity(ChainId, SequenceNumber);");
         }
     }
 
@@ -102,7 +105,8 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             && summary.Minimum == 1 && summary.Maximum == 217719;
     }
 
-    private static async Task ProfileRawSummaryAsync(string connectionString, string sql)
+    private static async Task ProfileRawSummaryAsync(string connectionString, string sql,
+        IReadOnlyList<(string Name, object? Value)> parameters)
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
@@ -117,6 +121,8 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             command.Transaction = transaction;
             command.CommandTimeout = 2;
             command.CommandText = sql;
+            // The captured repository query filters by chain; replay it with the same parameter values.
+            foreach (var (parameterName, value) in parameters) command.Parameters.AddWithValue(parameterName, value ?? DBNull.Value);
             await using var reader = await command.ExecuteReaderAsync();
             Assert.That(await reader.ReadAsync(), Is.True);
             Assert.That(reader.GetInt64(0), Is.EqualTo(217719));
@@ -126,7 +132,8 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         await transaction.CommitAsync();
     }
 
-    private static async Task RetainSummaryPlanAsync(string connectionString, string sql, string name)
+    private static async Task RetainSummaryPlanAsync(string connectionString, string sql,
+        IReadOnlyList<(string Name, object? Value)> parameters, string name)
     {
         var messages = new List<string>();
         await using var connection = new SqlConnection(connectionString);
@@ -137,6 +144,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         {
             command.Transaction = transaction;
             command.CommandText = "SET STATISTICS IO ON; SET STATISTICS XML ON;\n" + sql;
+            foreach (var (parameterName, value) in parameters) command.Parameters.AddWithValue(parameterName, value ?? DBNull.Value);
             await using var reader = await command.ExecuteReaderAsync();
             do
             {
@@ -160,10 +168,15 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
     private sealed class SummarySqlCapture : DbCommandInterceptor
     {
         public string? Sql { get; private set; }
+        public IReadOnlyList<(string Name, object? Value)> Parameters { get; private set; } = [];
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("COUNT_BIG", StringComparison.Ordinal)) Sql = command.CommandText;
+            if (command.CommandText.Contains("COUNT_BIG", StringComparison.Ordinal))
+            {
+                Sql = command.CommandText;
+                Parameters = command.Parameters.Cast<DbParameter>().Select(static p => (p.ParameterName, p.Value)).ToList();
+            }
             return ValueTask.FromResult(result);
         }
     }

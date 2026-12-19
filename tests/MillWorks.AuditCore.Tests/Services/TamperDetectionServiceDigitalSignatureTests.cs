@@ -48,7 +48,7 @@ public sealed class TamperDetectionServiceDigitalSignatureTests : IDisposable
             .Returns<Func<Task>, CancellationToken>((action, _) => action());
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.AcquireAppendLockAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.AcquireAppendLockAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         _mockAuditIntegrityRepository
@@ -88,7 +88,7 @@ public sealed class TamperDetectionServiceDigitalSignatureTests : IDisposable
     private void SetupRepositoryForCreate(Guid eventId)
     {
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetLatestBySequenceAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.GetLatestBySequenceAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AuditIntegrityEntity?)null);
 
         _mockAuditIntegrityRepository
@@ -268,7 +268,7 @@ public sealed class TamperDetectionServiceDigitalSignatureTests : IDisposable
             .ToList();
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetLatestBySequenceAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.GetLatestBySequenceAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AuditIntegrityEntity?)null);
 
         var capturedEntities = new List<AuditIntegrityEntity>();

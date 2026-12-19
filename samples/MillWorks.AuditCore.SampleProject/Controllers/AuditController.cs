@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using MillWorks.AuditCore.Abstractions.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -358,19 +359,31 @@ public class AuditController(
     }
 
     /// <summary>
+    /// Picks the integrity chain to check: one tenant's chain, or the system chain (events with no
+    /// tenant) when no tenant is given. This sample trusts the query value. A real host must take the
+    /// tenant from the authenticated caller, and allow the system chain or another tenant's chain only
+    /// to callers it has authorized for that.
+    /// </summary>
+    private static AuditChainScope ChainScope(Guid? tenantId) =>
+        tenantId is { } id ? AuditChainScope.ForTenant(id) : AuditChainScope.System;
+
+    /// <summary>
     /// Get audit chain integrity status: sequence check, recent tamper alerts, and archive count
     /// </summary>
     [HttpGet("chain/status")]
     [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetChainStatus()
+    public async Task<IActionResult> GetChainStatus([FromQuery] Guid? tenantId = null)
     {
+        var scope = ChainScope(tenantId);
+
         // Sequential awaits -- the audit DbContext is not thread-safe
-        var isHealthy = await tamperDetection.VerifySequenceIntegrityAsync();
-        var alerts = await tamperDetection.DetectTamperingAsync(24);
+        var isHealthy = await tamperDetection.VerifySequenceIntegrityAsync(scope);
+        var alerts = await tamperDetection.DetectTamperingAsync(scope, 24);
         var archives = await archivalService.GetArchivesAsync();
 
         return Ok(new
         {
+            scope.ChainId,
             IsHealthy = isHealthy,
             RecentAlertCount = alerts.Count,
             RecentAlerts = alerts,
@@ -406,9 +419,10 @@ public class AuditController(
     [ProducesResponseType(typeof(TamperDetectionResult), StatusCodes.Status200OK)]
     public async Task<IActionResult> VerifyChainIntegrity(
         [FromQuery] DateTimeOffset? startDate = null,
-        [FromQuery] DateTimeOffset? endDate = null)
+        [FromQuery] DateTimeOffset? endDate = null,
+        [FromQuery] Guid? tenantId = null)
     {
-        var result = await tamperDetection.VerifyChainIntegrityAsync(startDate, endDate);
+        var result = await tamperDetection.VerifyChainIntegrityAsync(ChainScope(tenantId), startDate, endDate);
         return Ok(result);
     }
 
@@ -417,9 +431,9 @@ public class AuditController(
     /// </summary>
     [HttpGet("integrity/verify-sequence")]
     [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
-    public async Task<IActionResult> VerifySequenceIntegrity()
+    public async Task<IActionResult> VerifySequenceIntegrity([FromQuery] Guid? tenantId = null)
     {
-        var isValid = await tamperDetection.VerifySequenceIntegrityAsync();
+        var isValid = await tamperDetection.VerifySequenceIntegrityAsync(ChainScope(tenantId));
         return Ok(new
         {
             IsValid = isValid,
@@ -432,9 +446,9 @@ public class AuditController(
     /// </summary>
     [HttpGet("integrity/detect-tampering")]
     [ProducesResponseType(typeof(List<TamperAlert>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> DetectTampering([FromQuery] int hoursBack = 24)
+    public async Task<IActionResult> DetectTampering([FromQuery] int hoursBack = 24, [FromQuery] Guid? tenantId = null)
     {
-        var alerts = await tamperDetection.DetectTamperingAsync(hoursBack);
+        var alerts = await tamperDetection.DetectTamperingAsync(ChainScope(tenantId), hoursBack);
         return Ok(alerts);
     }
 

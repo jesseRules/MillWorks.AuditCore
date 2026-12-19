@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.Abstractions.Dto;
 using MillWorks.AuditCore.EntityFramework.Entities;
 using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
@@ -35,7 +36,7 @@ public class TamperDetectionServiceEdgeCaseTests
             .Returns<Func<Task>, CancellationToken>((action, _) => action());
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.AcquireAppendLockAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.AcquireAppendLockAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
         _mockAuditIntegrityRepository
@@ -60,11 +61,11 @@ public class TamperDetectionServiceEdgeCaseTests
     {
         // Arrange
         _mockAuditIntegrityRepository
-            .Setup(static x => x.IsSequenceContiguousAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.IsSequenceContiguousAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
         // Act
-        var result = await _tamperDetectionService.VerifySequenceIntegrityAsync();
+        var result = await _tamperDetectionService.VerifySequenceIntegrityAsync(AuditChainScope.System);
 
         // Assert
         Assert.That(result, Is.True);
@@ -122,7 +123,7 @@ public class TamperDetectionServiceEdgeCaseTests
     {
         // Arrange — valid sequence, no gaps
         _mockAuditIntegrityRepository
-            .Setup(static x => x.IsSequenceContiguousAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.IsSequenceContiguousAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
         // Four records; records at index 2 and 3 both have broken chains
@@ -161,6 +162,7 @@ public class TamperDetectionServiceEdgeCaseTests
         // VerifyChainIntegrityAsync (called by DetectTamperingAsync) walks the chain via keyset paging
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetCountAsync(
+                It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
@@ -168,6 +170,7 @@ public class TamperDetectionServiceEdgeCaseTests
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(
+                It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<DateTimeOffset?>(),
                 long.MinValue,
@@ -176,7 +179,7 @@ public class TamperDetectionServiceEdgeCaseTests
             .ReturnsAsync(integrityRecords);
 
         // Act
-        var alerts = await _tamperDetectionService.DetectTamperingAsync();
+        var alerts = await _tamperDetectionService.DetectTamperingAsync(AuditChainScope.System);
 
         // Assert — the service emits exactly one "Chain Broken" alert when ChainBroken is true,
         // plus one "Integrity Violation" alert per tampered event tracked in TamperedEvents
@@ -201,11 +204,12 @@ public class TamperDetectionServiceEdgeCaseTests
         var endDate = DateTimeOffset.UtcNow;
 
         _mockAuditIntegrityRepository
-            .Setup(x => x.GetCountAsync(startDate, endDate, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetCountAsync(It.IsAny<Guid>(), startDate, endDate, It.IsAny<CancellationToken>()))
             .ReturnsAsync(0);
 
         _mockAuditIntegrityRepository
             .Setup(x => x.GetWithAuditEventsAfterSequenceAsync(
+                It.IsAny<Guid>(),
                 startDate,
                 endDate,
                 long.MinValue,
@@ -214,7 +218,7 @@ public class TamperDetectionServiceEdgeCaseTests
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
         // Act
-        var result = await _tamperDetectionService.VerifyChainIntegrityAsync(startDate, endDate);
+        var result = await _tamperDetectionService.VerifyChainIntegrityAsync(AuditChainScope.System, startDate, endDate);
 
         // Assert
         Assert.That(result, Is.Not.Null);
@@ -243,7 +247,7 @@ public class TamperDetectionServiceEdgeCaseTests
         };
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetLatestBySequenceAsync(It.IsAny<CancellationToken>()))
+            .Setup(static x => x.GetLatestBySequenceAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(latestIntegrity);
 
         _mockAuditEventRepository

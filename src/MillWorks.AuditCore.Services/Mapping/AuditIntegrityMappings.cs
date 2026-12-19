@@ -24,6 +24,7 @@ public static class AuditIntegrityMappings
         {
             Id = entity.Id,
             EventId = entity.EventId,
+            ChainId = entity.ChainId,
             EventHash = entity.EventHash,
             PreviousEventHash = entity.PreviousEventHash,
             DigitalSignature = entity.DigitalSignature,
@@ -61,6 +62,7 @@ public static class AuditIntegrityMappings
         // Nullable source -> non-nullable destination: preserve the entity's constructor/initializer
         // default when the DTO carries no value rather than overwriting with default(T).
         if (dto.Id.HasValue) entity.Id = dto.Id.Value;
+        if (dto.ChainId.HasValue) entity.ChainId = dto.ChainId.Value;
         if (dto.EventHash is not null) entity.EventHash = dto.EventHash;
         if (dto.TrustedTimestamp.HasValue) entity.TrustedTimestamp = dto.TrustedTimestamp.Value;
         if (dto.SequenceNumber.HasValue) entity.SequenceNumber = dto.SequenceNumber.Value;

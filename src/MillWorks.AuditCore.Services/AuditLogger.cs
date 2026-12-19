@@ -74,7 +74,8 @@ public partial class AuditLogger(
                     JsonData = entity.JsonData,
                     EventType = entity.EventType,
                     User = entity.User,
-                    UserId = entity.UserId
+                    UserId = entity.UserId,
+                    TenantId = entity.TenantId
                 };
 
                 if (_securityOptions.EnableBatchedIntegrityWrites && integrityWriteBatcher is not null)
@@ -229,7 +230,8 @@ public partial class AuditLogger(
                         JsonData = e.JsonData,
                         EventType = e.EventType,
                         User = e.User,
-                        UserId = e.UserId
+                        UserId = e.UserId,
+                        TenantId = e.TenantId
                     }).ToList();
 
                     await tamperDetectionService.CreateIntegrityRecordBatchAsync(dtos, cancellationToken);
@@ -304,7 +306,8 @@ public partial class AuditLogger(
                             JsonData = e.JsonData,
                             EventType = e.EventType,
                             User = e.User,
-                            UserId = e.UserId
+                            UserId = e.UserId,
+                            TenantId = e.TenantId
                         }).ToList();
 
                         await tamperDetectionService.CreateIntegrityRecordBatchAsync(dtos, cancellationToken);
@@ -399,7 +402,8 @@ public partial class AuditLogger(
                         JsonData = entity.JsonData,
                         EventType = entity.EventType,
                         User = entity.User,
-                        UserId = entity.UserId
+                        UserId = entity.UserId,
+                        TenantId = entity.TenantId
                     };
                     await tamperDetectionService.CreateIntegrityRecordAsync(dto, cancellationToken);
                 }, cancellationToken);

@@ -207,7 +207,8 @@ public sealed class IntegrityReconciliationService(
                         JsonData = eventEntity.JsonData,
                         EventType = eventEntity.EventType,
                         User = eventEntity.User,
-                        UserId = eventEntity.UserId
+                        UserId = eventEntity.UserId,
+                        TenantId = eventEntity.TenantId
                     };
 
                     await tamperDetection.CreateIntegrityRecordAsync(integrityDto, cancellationToken);

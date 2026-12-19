@@ -1,4 +1,5 @@
 using System.Data;
+using MillWorks.AuditCore.Abstractions.Models;
 using System.Data.Common;
 using System.Diagnostics;
 using Microsoft.Data.SqlClient;
@@ -32,7 +33,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         var probe = new SequenceReadProbe();
         await using var context = CreateProbeContext(probe);
         var timer = Stopwatch.StartNew();
-        var scan = new AuditIntegrityRepository(context).IsSequenceContiguousAsync();
+        var scan = new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId);
         try
         {
             await probe.Executing.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -70,7 +71,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         var probe = new SequenceReadProbe { AfterReader = ct => release.Task.WaitAsync(ct) };
         await using var context = CreateProbeContext(probe);
         var scanTimer = Stopwatch.StartNew();
-        var scan = new AuditIntegrityRepository(context).IsSequenceContiguousAsync();
+        var scan = new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId);
         await using var writer = new SqlConnection(_testConnection);
         await writer.OpenAsync();
         await using var transaction = (SqlTransaction)await writer.BeginTransactionAsync();
@@ -91,7 +92,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             Assert.That(writerTimer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)), "Record and bound writer interference in this fixture.");
             Assert.That(probe.Isolations, Is.All.EqualTo(IsolationLevel.Serializable));
             await using var verify = CreateProbeContext(new SequenceReadProbe());
-            Assert.That(await new AuditIntegrityRepository(verify).IsSequenceContiguousAsync(), Is.EqualTo(afterValid));
+            Assert.That(await new AuditIntegrityRepository(verify).IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.EqualTo(afterValid));
         }
         finally
         {
@@ -112,7 +113,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         await context.Database.OpenConnectionAsync();
         await using var caller = await context.Database.BeginTransactionAsync(IsolationLevel.ReadUncommitted);
         var source = (SqlConnection)context.Database.GetDbConnection();
-        Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(), Is.True);
+        Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.True);
         Assert.That(probe.Isolations, Is.EqualTo(new[] { IsolationLevel.Serializable }));
         Assert.That(probe.Connections.Single(), Is.Not.SameAs(source));
         Assert.That(caller.GetDbTransaction().IsolationLevel, Is.EqualTo(IsolationLevel.ReadUncommitted));
@@ -130,7 +131,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
             System.Transactions.TransactionScopeOption.RequiresNew,
             new System.Transactions.TransactionOptions { IsolationLevel = System.Transactions.IsolationLevel.ReadUncommitted },
             System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
-        Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(), Is.True);
+        Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.True);
         Assert.That(probe.AmbientPresent, Is.All.False);
         Assert.That(System.Transactions.Transaction.Current, Is.Not.Null, "The caller's ambient scope is restored.");
         ambient.Complete();
@@ -153,7 +154,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         var timer = Stopwatch.StartNew();
         try
         {
-            Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(), Is.True);
+            Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.True);
             Assert.That(probe.Connections, Has.Count.EqualTo(3));
             Assert.That(probe.Connections.Distinct().Count(), Is.EqualTo(3));
             Assert.That(probe.ClientConnectionIds.Distinct().Count(), Is.EqualTo(3));
@@ -180,7 +181,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         await using var context = CreateProbeContext(probe, enableRetries: true);
         var timer = Stopwatch.StartNew();
         var error = await Assert.ThrowsAsync<SqlException>(async () =>
-            await new AuditIntegrityRepository(context).IsSequenceContiguousAsync());
+            await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId));
         Assert.That(error!.Number, Is.EqualTo(1222));
         Assert.That(probe.Connections, Has.Count.EqualTo(3));
         Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(7)));
@@ -200,7 +201,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         var probe = new SequenceReadProbe();
         await using var context = CreateProbeContext(probe);
         using var cancellation = new CancellationTokenSource();
-        var scan = new AuditIntegrityRepository(context).IsSequenceContiguousAsync(cancellation.Token);
+        var scan = new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId, cancellation.Token);
         try
         {
             await probe.Executing.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -226,7 +227,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         await using var context = CreateProbeContext(probe);
         var timer = Stopwatch.StartNew();
         await Assert.ThrowsAsync<TimeoutException>(async () =>
-            await new AuditIntegrityRepository(context).IsSequenceContiguousAsync());
+            await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId));
         Assert.That(timer.Elapsed, Is.InRange(TimeSpan.FromSeconds(6.5), TimeSpan.FromSeconds(7)));
         Assert.That(probe.Connections, Has.Count.EqualTo(1));
         Assert.That(probe.Connections.Single().State, Is.EqualTo(ConnectionState.Closed));
@@ -237,16 +238,16 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
     public async Task Summary_PreservesCustomSchemaAndDoesNotRetrySqlContractErrors()
     {
         await ExecuteAsync(_testConnection, "IF SCHEMA_ID('audit_sequence_custom') IS NULL EXEC('CREATE SCHEMA audit_sequence_custom');");
-        await ExecuteAsync(_testConnection, "CREATE TABLE audit_sequence_custom.AuditIntegrity(SequenceNumber bigint NOT NULL); INSERT INTO audit_sequence_custom.AuditIntegrity VALUES(41),(42);");
+        await ExecuteAsync(_testConnection, "CREATE TABLE audit_sequence_custom.AuditIntegrity(SequenceNumber bigint NOT NULL, ChainId uniqueidentifier NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'); INSERT INTO audit_sequence_custom.AuditIntegrity(SequenceNumber) VALUES(41),(42);");
         try
         {
             var validProbe = new SequenceReadProbe();
             await using (var context = CreateProbeContext(validProbe, schema: "audit_sequence_custom"))
-                Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(), Is.True);
+                Assert.That(await new AuditIntegrityRepository(context).IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.True);
             var invalidProbe = new SequenceReadProbe();
             await using var missing = CreateProbeContext(invalidProbe, schema: "absent_sequence_schema");
             var error = await Assert.ThrowsAsync<SqlException>(async () =>
-                await new AuditIntegrityRepository(missing).IsSequenceContiguousAsync());
+                await new AuditIntegrityRepository(missing).IsSequenceContiguousAsync(AuditChainScope.SystemChainId));
             Assert.That(error!.Number, Is.EqualTo(208));
             Assert.That(invalidProbe.Connections, Has.Count.EqualTo(1));
         }
@@ -269,7 +270,7 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
     private async Task PrepareConcurrencyAsync(bool rcsi)
     {
         await SetRcsiAsync(rcsi);
-        await ExecuteAsync(_testConnection, "TRUNCATE TABLE audit.AuditIntegrity; INSERT INTO audit.AuditIntegrity VALUES (1),(2),(3),(4);");
+        await ExecuteAsync(_testConnection, "TRUNCATE TABLE audit.AuditIntegrity; INSERT INTO audit.AuditIntegrity(SequenceNumber) VALUES (1),(2),(3),(4);");
         TestContext.Out.WriteLine($"Fixture={_database}; RCSI={rcsi}; four committed starting rows; no application database mutation.");
     }
 
@@ -280,8 +281,8 @@ public sealed partial class AuditSequenceIntegritySqlServerTests
         command.CommandTimeout = 3;
         command.CommandText = mutation switch
         {
-            "append" => "INSERT INTO audit.AuditIntegrity VALUES (5);",
-            "volumeAppend" => "INSERT INTO audit.AuditIntegrity VALUES (217720);",
+            "append" => "INSERT INTO audit.AuditIntegrity(SequenceNumber) VALUES (5);",
+            "volumeAppend" => "INSERT INTO audit.AuditIntegrity(SequenceNumber) VALUES (217720);",
             "prefix" => "DELETE FROM audit.AuditIntegrity WHERE SequenceNumber <= 2;",
             "interior" => "DELETE FROM audit.AuditIntegrity WHERE SequenceNumber = 2;",
             _ => throw new ArgumentOutOfRangeException(nameof(mutation))

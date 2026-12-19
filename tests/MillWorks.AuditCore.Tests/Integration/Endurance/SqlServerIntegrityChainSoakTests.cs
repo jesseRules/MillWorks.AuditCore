@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MillWorks.AuditCore.Abstractions.Models;
 using System.Globalization;
 using System.Text;
 using Microsoft.Data.SqlClient;
@@ -166,7 +167,7 @@ public sealed class SqlServerIntegrityChainSoakTests
         await using (var verifyContext = CreateContext())
         {
             var verifyService = CreateService(verifyContext);
-            verifyResult = await verifyService.VerifyChainIntegrityAsync(startDate: null, endDate: null);
+            verifyResult = await verifyService.VerifyChainIntegrityAsync(AuditChainScope.System, startDate: null, endDate: null);
         }
 
         var afterVerifyBytes = GC.GetTotalMemory(forceFullCollection: false);

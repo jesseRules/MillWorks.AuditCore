@@ -40,7 +40,7 @@ Most consumers install only `MillWorks.AuditCore`. The other packages are availa
 Any DbContext that has `AuditSaveChangesInterceptor` registered will produce audit envelopes for tracked entity changes. The interceptor is a producer; the audit sink owns persistence. Consumer DbContexts do not need to map AuditCore entities — they may optionally implement `IAuditContextSource` to flow user/correlation context into envelopes, and `IAuditProviderDispatchSource` to participate in `IAuditProvider` dispatch. Entities are diffed at the property level, recording old values, new values, and changed property lists. No attribute decoration or manual logging calls required — opt out with `[NoAudit]` when needed. The synchronous `SaveChanges()` path does not produce audit records because it cannot support the full provider-dispatch pipeline.
 
 ### Tamper Detection
-Every audit event is linked into a cryptographic hash chain. Each record's SHA-256 hash incorporates the previous record's hash, forming an append-only ledger that detects insertion, deletion, or modification of any record in the sequence. Chain integrity can be verified on demand or on a schedule. Tamper alerts are recorded as security events.
+Every audit event is linked into a cryptographic hash chain. There is one chain per tenant, plus one system chain for events with no tenant, so a tenant's history can be verified without reading any other tenant's rows. Each record's SHA-256 hash incorporates the previous record's hash in its chain, forming an append-only ledger that detects insertion, deletion, or modification of any record in the sequence. Chain integrity can be verified on demand or on a schedule. Tamper alerts are recorded as security events.
 
 Integrity modes and sink modes:
 

@@ -226,6 +226,14 @@ public sealed class AuditIntegrityDto
     public Guid? TenantId { get; set; }
     
     /// <summary>
+    /// The integrity chain the record belongs to: the tenant id for a tenant chain,
+    /// <see cref="Guid.Empty"/> for the system chain. Null until an integrity record exists.
+    /// </summary>
+    [JsonPropertyName("chain_id")]
+    [DisplayName("Chain Id")]
+    public Guid? ChainId { get; set; }
+
+    /// <summary>
     /// SHA-256 hash of the audit event data (Base64-encoded)
     /// </summary>
     [MaxLength(44)]

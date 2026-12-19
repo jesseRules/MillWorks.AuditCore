@@ -46,10 +46,10 @@ public sealed class TamperDetectionRetryChangeTrackerTests : SqliteIntegrationFi
         // one — the whole point of this regression is what happens to OTHER entities in
         // that outer transaction when the integrity save retries.
         proxy.SetupGet(x => x.CurrentTransaction).Returns(() => context.Database.CurrentTransaction);
-        proxy.Setup(x => x.AcquireAppendLockAsync(It.IsAny<CancellationToken>()))
+        proxy.Setup(x => x.AcquireAppendLockAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
-        proxy.Setup(x => x.GetLatestBySequenceAsync(It.IsAny<CancellationToken>()))
-            .Returns<CancellationToken>(ct => realIntegrityRepo.GetLatestBySequenceAsync(ct));
+        proxy.Setup(x => x.GetLatestBySequenceAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns<Guid, CancellationToken>((chainId, ct) => realIntegrityRepo.GetLatestBySequenceAsync(chainId, ct));
         proxy.Setup(x => x.AddAsync(It.IsAny<AuditIntegrityEntity>(), It.IsAny<CancellationToken>()))
             .Returns<AuditIntegrityEntity, CancellationToken>((e, ct) => realIntegrityRepo.AddAsync(e, ct));
         proxy.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()))

@@ -1,3 +1,20 @@
+## 1.16.0-dev.1 — 2026-12-19 (not published)
+
+Per-tenant integrity chains (MW-AUDITCORE-057). Breaking for hosts that call the verification API.
+
+- The integrity hash chain is now one chain per tenant plus one system chain for events with no tenant. `AuditIntegrity.ChainId` holds the tenant ID, or `Guid.Empty` for the system chain. Sequence numbers start at 1 in each chain and are unique per (`ChainId`, `SequenceNumber`).
+- Requires migration `AddAuditIntegrityChainId`. It adds the column with a default of `Guid.Empty` and replaces the unique `SequenceNumber` index with a unique (`ChainId`, `SequenceNumber`) index that still includes `TrustedTimestamp`. Existing rows are not rewritten or deleted: they become the system chain and keep verifying.
+- Appends take one `sp_getapplock` per chain (`audit:integrity:append:{ChainId:N}`), so writes for different tenants no longer wait on each other. Batches take their chain locks in one fixed order.
+- Algorithm version 4: the HMAC and digital signature input now includes the chain ID. Version 3 rows verify under the version 3 input and are valid only in the system chain.
+- `ITamperDetectionService.VerifyChainIntegrityAsync`, `VerifySequenceIntegrityAsync` and `DetectTamperingAsync` now take an `AuditChainScope`. The scope-less overloads are removed. New `ListChainsAsync` pages through existing chains. The host must authorize the caller for the scope it passes.
+- New finding: an integrity row that is not in the chain its event belongs to (`TamperDetectionService.ChainMismatchReason`, alert type `Chain Mismatch`).
+- `TamperDetectionResult`, `TamperAlert` and `AuditIntegrityDto` carry `chain_id`. The exported integrity proof names the chain. Tamper security events include `ChainId` in their details.
+- Callers of `CreateIntegrityRecordAsync` and `CreateIntegrityRecordBatchAsync` must set `AuditIntegrityDto.TenantId` to the event's tenant. `AuditLogger` and `IntegrityReconciliationService` now do.
+- `IAuditIntegrityRepository` sequence methods take a chain ID; new `GetChainIdsAsync`.
+- `AuditMaintenanceBackgroundService` checks every chain instead of one global chain.
+- Not covered: detecting deletion of a whole tenant chain or of a chain's newest rows (MW-AUDITCORE-058), and per-tenant signing keys (MW-AUDITCORE-017).
+- Checked on 2026-12-19: 2,822 passed, 23 skipped, 0 failed with the port 1435 SQL fixtures enabled and the Testcontainers-started fixtures (`Integration.SqlServer`, `Garnet`, `Endurance`) not run.
+
 ## 1.15.4-dev.18 — 2026-11-10
 
 - Update dependencies and fix nullable test predicates and deprecated NUnit ordering attributes.

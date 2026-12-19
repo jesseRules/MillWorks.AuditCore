@@ -32,50 +32,37 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             .FirstOrDefaultAsync(ai => ai.EventId == eventId, cancellationToken);
     }
 
-    /// <summary>
-    /// Gets the latest audit integrity record by sequence number.
-    /// </summary>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public async Task<AuditIntegrityEntity?> GetLatestBySequenceAsync(CancellationToken cancellationToken = default)
+    /// <inheritdoc />
+    public async Task<AuditIntegrityEntity?> GetLatestBySequenceAsync(Guid chainId,
+        CancellationToken cancellationToken = default)
     {
         return await DbSet.AsNoTracking()
+            .Where(ai => ai.ChainId == chainId)
             .OrderByDescending(static ai => ai.SequenceNumber)
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// Gets audit integrity records within a sequence number range.
-    /// </summary>
-    /// <param name="startSequence"></param>
-    /// <param name="endSequence"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public async Task<IEnumerable<AuditIntegrityEntity>> GetBySequenceRangeAsync(long startSequence, long endSequence,
-        CancellationToken cancellationToken = default)
+    /// <inheritdoc />
+    public async Task<IEnumerable<AuditIntegrityEntity>> GetBySequenceRangeAsync(Guid chainId, long startSequence,
+        long endSequence, CancellationToken cancellationToken = default)
     {
         return await DbSet.AsNoTracking()
-            .Where(ai => ai.SequenceNumber >= startSequence && ai.SequenceNumber <= endSequence)
+            .Where(ai => ai.ChainId == chainId && ai.SequenceNumber >= startSequence && ai.SequenceNumber <= endSequence)
             .OrderBy(static ai => ai.SequenceNumber)
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// Validates the integrity chain by checking hash linkage between consecutive records.
-    /// Returns a result that distinguishes "no data" from "valid" and validates boundary
-    /// sequence numbers against the requested range (#6).
-    /// </summary>
-    /// <param name="startSequence"></param>
-    /// <param name="endSequence"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns>A result containing validity status and details about any issues found.</returns>
+    /// <inheritdoc />
     public async Task<ChainValidationResult> ValidateIntegrityChainWithDetailsAsync(
+        Guid chainId,
         long startSequence,
         long endSequence,
         CancellationToken cancellationToken = default)
     {
+        // Validates boundary sequence numbers against the requested range (#6) and distinguishes
+        // "no data" from "valid".
         var records = await DbSet.AsNoTracking()
-            .Where(ai => ai.SequenceNumber >= startSequence && ai.SequenceNumber <= endSequence)
+            .Where(ai => ai.ChainId == chainId && ai.SequenceNumber >= startSequence && ai.SequenceNumber <= endSequence)
             .OrderBy(static ai => ai.SequenceNumber)
             .ToListAsync(cancellationToken);
 
@@ -144,29 +131,21 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         };
     }
 
-    /// <summary>
-    /// Validates the integrity chain by checking hash linkage between consecutive records.
-    /// Legacy method - use <see cref="ValidateIntegrityChainWithDetailsAsync"/> for boundary validation.
-    /// </summary>
-    /// <param name="startSequence"></param>
-    /// <param name="endSequence"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public async Task<bool> ValidateIntegrityChainAsync(long startSequence, long endSequence,
+    /// <inheritdoc />
+    public async Task<bool> ValidateIntegrityChainAsync(Guid chainId, long startSequence, long endSequence,
         CancellationToken cancellationToken = default)
     {
-        var result = await ValidateIntegrityChainWithDetailsAsync(startSequence, endSequence, cancellationToken);
+        var result = await ValidateIntegrityChainWithDetailsAsync(chainId, startSequence, endSequence,
+            cancellationToken);
         // For backward compatibility, treat empty as valid (callers may depend on this)
         return result.IsValid || result.IsEmpty;
     }
 
-    /// <summary>
-    /// Returns MAX(SequenceNumber) + 1 across the integrity table. Safe under the integrity
-    /// append lock held by <c>TamperDetectionService</c>; not safe to call outside that lock.
-    /// </summary>
-    public async Task<long> GetNextSequenceNumberAsync(CancellationToken cancellationToken = default)
+    /// <inheritdoc />
+    public async Task<long> GetNextSequenceNumberAsync(Guid chainId, CancellationToken cancellationToken = default)
     {
         var maxSequence = await DbSet.AsNoTracking()
+            .Where(ai => ai.ChainId == chainId)
             .MaxAsync(static ai => (long?)ai.SequenceNumber, cancellationToken);
 
         return (maxSequence ?? 0) + 1;
@@ -176,7 +155,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     public bool SupportsCrossProcessAppendLock => Context.Database.IsSqlServer();
 
     /// <inheritdoc />
-    public async Task AcquireAppendLockAsync(CancellationToken cancellationToken = default)
+    public async Task AcquireAppendLockAsync(Guid chainId, CancellationToken cancellationToken = default)
     {
         // Non-SQL-Server providers (SQLite in tests) don't support sp_getapplock.
         // SQLite serializes writes natively; the caller checks
@@ -209,7 +188,9 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         returnValue.DbType = DbType.Int32;
         cmd.Parameters.Add(returnValue);
 
-        AddInputParameter(cmd, "@Resource", DbType.String, "audit:integrity:append");
+        // One lock per chain: appends to different tenants' chains never wait on each other.
+        var resource = AppendLockResource(chainId);
+        AddInputParameter(cmd, "@Resource", DbType.String, resource);
         AddInputParameter(cmd, "@LockMode", DbType.String, "Exclusive");
         AddInputParameter(cmd, "@LockOwner", DbType.String, "Transaction");
         AddInputParameter(cmd, "@LockTimeout", DbType.Int32, 30_000);
@@ -227,9 +208,14 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         if (code < 0)
         {
             throw new TimeoutException(
-                $"Failed to acquire audit:integrity:append applock (sp_getapplock returned {code}).");
+                $"Failed to acquire {resource} applock (sp_getapplock returned {code}).");
         }
     }
+
+    /// <summary>
+    /// The <c>sp_getapplock</c> resource name that serializes appends to one chain.
+    /// </summary>
+    public static string AppendLockResource(Guid chainId) => $"audit:integrity:append:{chainId:N}";
 
     /// <summary>
     /// Helper method to add input parameters to a DbCommand for sp_getapplock.
@@ -258,7 +244,8 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     {
         return await DbSet.AsNoTracking()
             .Where(ai => ai.AlgorithmVersion == algorithmVersion)
-            .OrderBy(static ai => ai.SequenceNumber)
+            .OrderBy(static ai => ai.ChainId)
+            .ThenBy(static ai => ai.SequenceNumber)
             .ToListAsync(cancellationToken);
     }
 
@@ -278,19 +265,14 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// Gets audit integrity records with their associated audit events ordered by sequence number.
-    /// </summary>
-    /// <param name="startDate"></param>
-    /// <param name="endDate"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public async Task<IEnumerable<AuditIntegrityEntity>> GetWithAuditEventsAsync(DateTimeOffset? startDate = null,
-        DateTimeOffset? endDate = null, CancellationToken cancellationToken = default)
+    /// <inheritdoc />
+    public async Task<IEnumerable<AuditIntegrityEntity>> GetWithAuditEventsAsync(Guid chainId,
+        DateTimeOffset? startDate = null, DateTimeOffset? endDate = null,
+        CancellationToken cancellationToken = default)
     {
         var query = DbSet.AsNoTracking()
             .Include(static i => i.AuditEvent)
-            .AsQueryable();
+            .Where(i => i.ChainId == chainId);
 
         if (startDate.HasValue)
         {
@@ -307,10 +289,9 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// Gets a page of audit integrity records with their associated audit events, ordered by sequence number.
-    /// </summary>
+    /// <inheritdoc />
     public async Task<List<AuditIntegrityEntity>> GetWithAuditEventsPagedAsync(
+        Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
         int skip,
@@ -319,7 +300,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     {
         var query = DbSet.AsNoTracking()
             .Include(static i => i.AuditEvent)
-            .AsQueryable();
+            .Where(i => i.ChainId == chainId);
 
         if (startDate.HasValue)
         {
@@ -340,6 +321,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
 
     /// <inheritdoc />
     public async Task<List<AuditIntegrityEntity>> GetWithAuditEventsAfterSequenceAsync(
+        Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
         long afterSequenceNumber,
@@ -348,7 +330,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     {
         var query = DbSet.AsNoTracking()
             .Include(static i => i.AuditEvent)
-            .Where(i => i.SequenceNumber > afterSequenceNumber);
+            .Where(i => i.ChainId == chainId && i.SequenceNumber > afterSequenceNumber);
 
         if (startDate.HasValue)
         {
@@ -366,15 +348,14 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// Gets the count of audit integrity records within an optional date range.
-    /// </summary>
+    /// <inheritdoc />
     public async Task<int> GetCountAsync(
+        Guid chainId,
         DateTimeOffset? startDate = null,
         DateTimeOffset? endDate = null,
         CancellationToken cancellationToken = default)
     {
-        var query = DbSet.AsNoTracking().AsQueryable();
+        var query = DbSet.AsNoTracking().Where(i => i.ChainId == chainId);
 
         if (startDate.HasValue)
         {
@@ -390,11 +371,11 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     }
 
     /// <inheritdoc />
-    public async Task<bool> IsSequenceContiguousAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> IsSequenceContiguousAsync(Guid chainId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Context.Database.IsSqlServer())
-            return await ReadSequenceSummaryAsync(Context, cancellationToken);
+            return await ReadSequenceSummaryAsync(Context, chainId, cancellationToken);
 
         // Do not inherit an ambient/caller transaction, a possibly weaker isolation level,
         // or its tracked changes. Each retry gets its own connection, context and transaction.
@@ -410,7 +391,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             {
                 try
                 {
-                    return await ReadSerializableSequenceSummaryAsync(deadline.Token);
+                    return await ReadSerializableSequenceSummaryAsync(chainId, deadline.Token);
                 }
                 catch (SqlException ex) when (attempt < 2 &&
                                               ex.Number is 1205 or 1222 or -2 && !deadline.IsCancellationRequested)
@@ -428,7 +409,8 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         }
     }
 
-    private async Task<bool> ReadSerializableSequenceSummaryAsync(CancellationToken cancellationToken)
+    private async Task<bool> ReadSerializableSequenceSummaryAsync(Guid chainId,
+        CancellationToken cancellationToken)
     {
         // Clone preserves SqlCredential/token authentication as well as connection-string
         // credentials, even if the original open connection hides its password.
@@ -452,17 +434,18 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         await readContext.Database.ExecuteSqlRawAsync("SET LOCK_TIMEOUT 1500;", cancellationToken);
         await using var transaction = await readContext.Database.BeginTransactionAsync(
             IsolationLevel.Serializable, cancellationToken);
-        var result = await ReadSequenceSummaryAsync(readContext, cancellationToken);
+        var result = await ReadSequenceSummaryAsync(readContext, chainId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
 
-    private static async Task<bool> ReadSequenceSummaryAsync(AuditDbContext readContext,
+    private static async Task<bool> ReadSequenceSummaryAsync(AuditDbContext readContext, Guid chainId,
         CancellationToken cancellationToken)
     {
         // One aggregate result instead of transferring the entire sequence column.
         // Distinct count also detects duplicates when the unique index is absent or damaged.
         var summary = await readContext.AuditIntegrity.AsNoTracking()
+            .Where(ai => ai.ChainId == chainId)
             .GroupBy(static ai => 1)
             .Select(static group => new
             {
@@ -477,6 +460,27 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         return summary == null ||
                (summary.Count == summary.DistinctCount &&
                 (decimal)summary.Maximum - summary.Minimum + 1 == summary.Count);
+    }
+
+    /// <inheritdoc />
+    public async Task<List<Guid>> GetChainIdsAsync(Guid? afterChainId, int take,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(take, 1);
+
+        // Keyset paging in the database's own uniqueidentifier order: the comparison and the ORDER BY
+        // are both evaluated by the provider, so the page boundary is consistent even though that
+        // order differs from Guid.CompareTo in .NET.
+        var query = DbSet.AsNoTracking().Select(static ai => ai.ChainId).Distinct();
+        if (afterChainId is { } after)
+        {
+            query = query.Where(chainId => chainId.CompareTo(after) > 0);
+        }
+
+        return await query
+            .OrderBy(static chainId => chainId)
+            .Take(take)
+            .ToListAsync(cancellationToken);
     }
 
     /// <inheritdoc />
@@ -497,7 +501,8 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
 
             var records = await DbSet.AsNoTracking()
                 .Where(ai => ((IEnumerable<Guid>)batch).Contains(ai.EventId))
-                .OrderBy(static ai => ai.SequenceNumber)
+                .OrderBy(static ai => ai.ChainId)
+                .ThenBy(static ai => ai.SequenceNumber)
                 .ToListAsync(cancellationToken);
 
             foreach (var record in records)

@@ -262,15 +262,18 @@ When `UseCompliance()` is configured with an enforcement mode, the interceptor c
 
 When tamper detection is enabled, `AuditLogger.LogAsync(...)` persists the `AuditEventEntity` and then creates a corresponding `AuditIntegrityEntity` in the same transaction.
 
-Each integrity record receives an application-assigned sequence number under the integrity distributed lock. The SQL Server implementation does not rely on `IDENTITY` ordering for batched inserts because SQL Server's `MERGE ... OUTPUT` path can assign identity values in an order that differs from the input entity order. For a new event, `TamperDetectionService` currently:
+There is one integrity chain per tenant, plus one system chain for events that have no tenant. The chain is derived from the event's `TenantId` and stored on the row as `ChainId`: a tenant chain uses the tenant ID, the system chain uses `Guid.Empty` (`AuditChainScope.SystemChainId`). A caller never chooses a chain. Sequence numbers start at 1 in each chain and are unique per (`ChainId`, `SequenceNumber`), and `PreviousEventHash` links only to the previous row of the same chain.
 
-1. Retrieves the most recent `AuditIntegrityEntity` to obtain the previous hash and highest sequence number.
+Each integrity record receives an application-assigned sequence number under its chain's append lock. The SQL Server implementation does not rely on `IDENTITY` ordering for batched inserts because SQL Server's `MERGE ... OUTPUT` path can assign identity values in an order that differs from the input entity order. For a new event, `TamperDetectionService` currently:
+
+1. Retrieves the most recent `AuditIntegrityEntity` of the event's chain to obtain the previous hash and highest sequence number.
 2. Canonicalizes the event payload using `AuditCanonicalizer`.
 3. Computes the event hash from the canonicalized event data.
-4. Computes an HMAC value from immutable event identity fields using the configured HMAC key.
+4. Computes an HMAC over the row's chain position using the configured HMAC key. From algorithm version 4 the signed input is a version label, the chain ID, the event hash, the previous hash, the sequence number and the trusted timestamp. Because the chain ID is signed, a row cannot be moved to another tenant's chain without failing verification.
 5. Computes a checksum from immutable event fields used for version-independent verification.
 6. Optionally computes an RSA digital signature over the event hash when digital signatures are enabled.
 7. Stores the `AuditIntegrityEntity` with:
+   - `ChainId`
    - `EventHash`
    - `PreviousEventHash`
    - `HmacSignature`
@@ -279,19 +282,23 @@ Each integrity record receives an application-assigned sequence number under the
    - optional `DigitalSignature`
    - application-assigned `SequenceNumber`
 
-The current implementation does not store a separate persisted `ChainHash` column. Chain continuity is represented by each row's `PreviousEventHash` pointer to the prior row's `EventHash`.
+The current implementation does not store a separate persisted `ChainHash` column. Chain continuity is represented by each row's `PreviousEventHash` pointer to the prior row's `EventHash` in the same chain.
+
+Rows written before algorithm version 4 are not signed over a chain ID. The `AddAuditIntegrityChainId` migration places every existing row in the system chain with its sequence and links unchanged, and those rows keep verifying under the input of the version recorded on them. Such a row is valid only in the system chain. Signing keys are shared by all chains (`KeyScope.Global`); per-tenant signing keys are a separate piece of work.
 
 Performance note:
 
 - Hashes are pre-computed outside the critical section.
-- The critical section is still serialized around "read latest + assign sequence + insert integrity row", so this remains one of the main write-path bottlenecks under concurrency.
+- The critical section is serialized around "read latest + assign sequence + insert integrity row" per chain. Writes for different tenants no longer wait on each other; writes within one chain, including the system chain, still do.
 
 ### Chain Verification
 
-`VerifyChainIntegrityAsync` walks the integrity table in sequence order and verifies:
+Verification is per chain. Every verification method takes an `AuditChainScope` (`AuditChainScope.ForTenant(tenantId)` or `AuditChainScope.System`). The library does not decide who may verify which chain: the host must authorize the caller for the scope it passes, and must not let a tenant's users reach the system chain or another tenant's chain.
 
-- sequence continuity
+`VerifyChainIntegrityAsync(scope, ...)` walks one chain in sequence order and verifies:
+
 - `PreviousEventHash` linkage between consecutive rows
+- that each row is in the chain its event belongs to (reported as `TamperDetectionService.ChainMismatchReason`)
 - per-event event hash validity
 - HMAC validity
 - checksum validity
@@ -304,15 +311,19 @@ Any mismatch indicates tampering or corruption. The result includes:
 - list of tampered events
 - verification timestamp
 
-`VerifySequenceIntegrityAsync` checks for gaps or duplicates in the sequence number column.
+`VerifySequenceIntegrityAsync(scope)` checks one chain for gaps or duplicate sequence numbers.
 
-`DetectTamperingAsync` combines both checks and returns a list of `TamperAlert` objects with severity and description.
+`DetectTamperingAsync(scope, hoursBack)` combines both checks and returns a list of `TamperAlert` objects with severity and description. Each alert, and each `TamperDetectionResult`, carries the `ChainId` it is about.
+
+`ListChainsAsync(after, take)` pages through the chains that have at least one row, so a scheduled scan can check every chain. `AuditMaintenanceBackgroundService` does this.
+
+Verifying a chain does not detect that an entire tenant chain, or the newest rows of a chain, were deleted. That needs the chain heads to be recorded somewhere else, which is tracked separately.
 
 ### Append Serialization
 
-In multi-instance deployments, concurrent writes to the integrity chain race on the "latest row" lookup and the insert of the next `SequenceNumber`. `TamperDetectionService` serializes the read-modify-write by opening a DB transaction and taking a SQL Server `sp_getapplock` named `audit:integrity:append` with `@LockOwner = 'Transaction'`. The lock is bound to the transaction, so it releases automatically on commit, rollback, or connection drop — there is no lease TTL that can expire mid-critical-section, and no dependency on Redis availability. Every API replica talking to the same database is serialized at the DB layer.
+In multi-instance deployments, concurrent writes to the integrity chain race on the "latest row" lookup and the insert of the next `SequenceNumber`. `TamperDetectionService` serializes the read-modify-write of each chain by opening a DB transaction and taking a SQL Server `sp_getapplock` named `audit:integrity:append:{ChainId:N}` with `@LockOwner = 'Transaction'`. A batch that holds events of several chains takes all of its chain locks first, in the ordinal order of the lock names, so two batches that share chains cannot deadlock. The lock is bound to the transaction, so it releases automatically on commit, rollback, or connection drop — there is no lease TTL that can expire mid-critical-section, and no dependency on Redis availability. Every API replica talking to the same database is serialized per chain at the DB layer.
 
-Non-SQL-Server providers (the SQLite test harness) get a process-local `SemaphoreSlim`; the service checks `IAuditIntegrityRepository.SupportsCrossProcessAppendLock` to decide which path to take. A retry loop with exponential backoff remains as defense-in-depth: after the applock is in place it should essentially never fire, and a non-zero retry count in production is a signal that the applock was removed or weakened.
+Non-SQL-Server providers (the SQLite test harness) get one process-local `SemaphoreSlim` for all chains, because those providers have a single writer anyway; the service checks `IAuditIntegrityRepository.SupportsCrossProcessAppendLock` to decide which path to take. A retry loop with exponential backoff remains as defense-in-depth: after the applock is in place it should essentially never fire, and a non-zero retry count in production is a signal that the applock was removed or weakened.
 
 The general-purpose `IAuditDistributedLockService` (Redis or in-memory) is no longer on the integrity-write path; it remains for coordination primitives that genuinely need cross-process mutual exclusion without a transaction, such as the dead-letter-queue leader election.
 

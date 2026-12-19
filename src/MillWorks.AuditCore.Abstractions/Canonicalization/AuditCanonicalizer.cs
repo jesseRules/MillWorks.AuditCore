@@ -18,8 +18,16 @@ public static class AuditCanonicalizer
     /// v1: Original format
     /// v2: JSON canonicalization with Unicode NFC normalization
     /// v3: Chain-position-aware HMAC/signature (includes eventHash, previousHash, sequenceNumber, timestamp)
+    /// v4: Per-chain integrity. The HMAC/signature input also includes the record's chain id, so a
+    ///     record cannot be moved to another tenant's chain without failing verification.
     /// </summary>
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
+
+    /// <summary>
+    /// First algorithm version whose HMAC/signature input includes the chain id. Records written under
+    /// an earlier version are not bound to a chain and are valid only in the system chain.
+    /// </summary>
+    public const int ChainBoundVersion = 4;
 
     /// <summary>
     /// ISO 8601 output format with forced UTC and full fractional-second precision.

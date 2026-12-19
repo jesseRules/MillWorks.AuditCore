@@ -18,6 +18,14 @@ public sealed class TamperDetectionResult
     public bool IsValid { get; set; }
 
     /// <summary>
+    /// The integrity chain that was verified: the tenant id for a tenant chain,
+    /// <see cref="Guid.Empty"/> for the system chain.
+    /// </summary>
+    [Display(Name = "Chain ID")]
+    [JsonPropertyName("chain_id")]
+    public Guid ChainId { get; set; }
+
+    /// <summary>
     /// Indicates whether the cryptographic chain of events has been broken.
     /// </summary>
     [Required]

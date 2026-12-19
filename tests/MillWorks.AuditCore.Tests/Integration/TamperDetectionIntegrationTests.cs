@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using MillWorks.AuditCore.Abstractions.Models;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -130,7 +131,9 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
 
     /// <summary>
     /// Seeds an AuditIntegrityEntity via raw SQL to work around SQLite IDENTITY limitation.
-    /// Uses v3 algorithm format (chain-aware HMAC).
+    /// Uses v3 algorithm format (chain-aware HMAC), the last version before chain binding, so the
+    /// record is seeded into the system chain exactly as the ChainId migration leaves existing rows.
+    /// These tests therefore also prove that pre-existing records keep verifying.
     /// </summary>
     private async Task SeedIntegrityRecordAsync(
         AuditDbContext context,
@@ -151,23 +154,23 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         {
             await context.Database.ExecuteSqlRawAsync(
                 """
-                INSERT INTO "AuditIntegrity" ("Id", "EventId", "EventHash", "PreviousEventHash", "TrustedTimestamp", "SequenceNumber", "HmacSignature", "HmacKeyId", "Checksum", "AlgorithmVersion", "CreatedAt", "CreatedById")
-                VALUES ({0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, 3, {9}, {10})
+                INSERT INTO "AuditIntegrity" ("Id", "EventId", "EventHash", "PreviousEventHash", "TrustedTimestamp", "SequenceNumber", "HmacSignature", "HmacKeyId", "Checksum", "AlgorithmVersion", "CreatedAt", "CreatedById", "ChainId")
+                VALUES ({0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, 3, {9}, {10}, {11})
                 """,
                 id, auditEvent.EventId, eventHash, previousEventHash,
                 now, sequenceNumber, hmacSignature, HmacKeyId, checksum,
-                now, Guid.Empty);
+                now, Guid.Empty, AuditChainScope.SystemChainId);
         }
         else
         {
             await context.Database.ExecuteSqlRawAsync(
                 """
-                INSERT INTO "AuditIntegrity" ("Id", "EventId", "EventHash", "PreviousEventHash", "TrustedTimestamp", "SequenceNumber", "HmacSignature", "HmacKeyId", "Checksum", "AlgorithmVersion", "CreatedAt", "CreatedById")
-                VALUES ({0}, {1}, {2}, NULL, {3}, {4}, {5}, {6}, {7}, 3, {8}, {9})
+                INSERT INTO "AuditIntegrity" ("Id", "EventId", "EventHash", "PreviousEventHash", "TrustedTimestamp", "SequenceNumber", "HmacSignature", "HmacKeyId", "Checksum", "AlgorithmVersion", "CreatedAt", "CreatedById", "ChainId")
+                VALUES ({0}, {1}, {2}, NULL, {3}, {4}, {5}, {6}, {7}, 3, {8}, {9}, {10})
                 """,
                 id, auditEvent.EventId, eventHash,
                 now, sequenceNumber, hmacSignature, HmacKeyId, checksum,
-                now, Guid.Empty);
+                now, Guid.Empty, AuditChainScope.SystemChainId);
         }
     }
 
@@ -259,7 +262,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         }
 
         // Act
-        var result = await service.VerifyChainIntegrityAsync();
+        var result = await service.VerifyChainIntegrityAsync(AuditChainScope.System);
 
         // Assert
         Assert.That(result.IsValid, Is.True);
@@ -303,7 +306,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
 
         var verifyService = CreateService(verifyEventRepo, verifyIntegrityRepo, mockSecurityService.Object);
 
-        var result = await verifyService.VerifyChainIntegrityAsync();
+        var result = await verifyService.VerifyChainIntegrityAsync(AuditChainScope.System);
 
         // Assert
         Assert.That(result.IsValid, Is.False);
@@ -340,7 +343,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
 
         var detectService = CreateService(detectEventRepo, detectIntegrityRepo, mockSecurityService.Object);
 
-        var alerts = await detectService.DetectTamperingAsync(hoursBack: 24);
+        var alerts = await detectService.DetectTamperingAsync(AuditChainScope.System, hoursBack: 24);
 
         // Assert
         Assert.That(alerts, Is.Not.Empty);
@@ -395,7 +398,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         Assert.That(allValid, Is.True);
 
         // Verify chain integrity as well
-        var chainResult = await verifyService.VerifyChainIntegrityAsync();
+        var chainResult = await verifyService.VerifyChainIntegrityAsync(AuditChainScope.System);
         Assert.That(chainResult.IsValid, Is.True);
         Assert.That(chainResult.EventsChecked, Is.EqualTo(5));
     }
@@ -431,12 +434,14 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         var mockSecurityService = new Mock<IAuditSecurityEventService>();
 
         mockIntegrityRepo.SetupGet(static x => x.SupportsCrossProcessAppendLock).Returns(true);
-        mockIntegrityRepo.Setup(x => x.GetCountAsync(It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<CancellationToken>()))
+        mockIntegrityRepo.Setup(x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
         mockIntegrityRepo.Setup(x => x.GetWithAuditEventsAfterSequenceAsync(
+                It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([integrityRecord]);
         mockIntegrityRepo.Setup(x => x.GetWithAuditEventsAfterSequenceAsync(
+                It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.Is<long>(s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         mockSecurityService
@@ -452,7 +457,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
             IntegrityTestCrypto.CreateHmacSigner(HmacKeyBytes, HmacKeyId));
 
         // Act
-        var result = await service.VerifyChainIntegrityAsync();
+        var result = await service.VerifyChainIntegrityAsync(AuditChainScope.System);
 
         // Assert
         Assert.That(result.TotalEvents, Is.EqualTo(1));
@@ -547,7 +552,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         // Act
         using var verifyContext = CreateContext();
         var verifyIntegrityRepo = new AuditIntegrityRepository(verifyContext);
-        var result = await verifyIntegrityRepo.ValidateIntegrityChainWithDetailsAsync(1, 3);
+        var result = await verifyIntegrityRepo.ValidateIntegrityChainWithDetailsAsync(AuditChainScope.SystemChainId, 1, 3);
 
         // Assert
         Assert.That(result.IsValid, Is.False);
@@ -574,7 +579,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         // Act
         using var verifyContext = CreateContext();
         var verifyIntegrityRepo = new AuditIntegrityRepository(verifyContext);
-        var result = await verifyIntegrityRepo.ValidateIntegrityChainWithDetailsAsync(1, 3);
+        var result = await verifyIntegrityRepo.ValidateIntegrityChainWithDetailsAsync(AuditChainScope.SystemChainId, 1, 3);
 
         // Assert
         Assert.That(result.IsValid, Is.False);
@@ -589,7 +594,7 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
 
         // Act
         var integrityRepo = new AuditIntegrityRepository(context);
-        var result = await integrityRepo.ValidateIntegrityChainWithDetailsAsync(1, 10);
+        var result = await integrityRepo.ValidateIntegrityChainWithDetailsAsync(AuditChainScope.SystemChainId, 1, 10);
 
         // Assert
         Assert.That(result.IsValid, Is.False);

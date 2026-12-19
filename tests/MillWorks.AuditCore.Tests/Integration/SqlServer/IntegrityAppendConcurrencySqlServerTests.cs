@@ -24,7 +24,7 @@ namespace MillWorks.AuditCore.Tests.Integration.SqlServer;
 /// <see cref="IAuditIntegrityRepository.SupportsCrossProcessAppendLock"/>). That makes
 /// this test a real canary for the applock: if a future change removes or weakens
 /// <c>AcquireAppendLockAsync</c>, N writers on independent connections collide on
-/// <c>IX_AuditIntegrity_SequenceNumber</c> and the <c>retryLogCount == 0</c> assertion
+/// <c>IX_AuditIntegrity_ChainId_SequenceNumber</c> and the <c>retryLogCount == 0</c> assertion
 /// fires. If we held the semaphore on SQL Server too, this single-process test would
 /// spuriously pass even with a broken applock — that's why the semaphore is gated on
 /// <c>!SupportsCrossProcessAppendLock</c>.

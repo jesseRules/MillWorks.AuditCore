@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.EntityFramework.Data;
 using MillWorks.AuditCore.Tests.Helpers;
 using MillWorks.AuditCore.EntityFramework.Entities;
@@ -81,7 +82,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 2, "h2", "h1");
 
         // Act
-        var latest = await _repository.GetLatestBySequenceAsync();
+        var latest = await _repository.GetLatestBySequenceAsync(AuditChainScope.SystemChainId);
 
         // Assert
         Assert.That(latest, Is.Not.Null);
@@ -95,7 +96,7 @@ public class AuditIntegrityRepositoryTests
     public async Task GetLatestBySequenceAsync_EmptyTable_ReturnsNull()
     {
         // Act
-        var latest = await _repository.GetLatestBySequenceAsync();
+        var latest = await _repository.GetLatestBySequenceAsync(AuditChainScope.SystemChainId);
 
         // Assert
         Assert.That(latest, Is.Null);
@@ -118,7 +119,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 4, "h4", "h3");
 
         // Act
-        var results = (await _repository.GetBySequenceRangeAsync(2, 3)).ToList();
+        var results = (await _repository.GetBySequenceRangeAsync(AuditChainScope.SystemChainId, 2, 3)).ToList();
 
         // Assert
         Assert.That(results, Has.Count.EqualTo(2));
@@ -142,7 +143,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 3, "hash3", "hash2");
 
         // Act
-        var isValid = await _repository.ValidateIntegrityChainAsync(1, 3);
+        var isValid = await _repository.ValidateIntegrityChainAsync(AuditChainScope.SystemChainId, 1, 3);
 
         // Assert
         Assert.That(isValid, Is.True);
@@ -159,7 +160,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 2, "hash2", "WRONG_HASH");
 
         // Act
-        var isValid = await _repository.ValidateIntegrityChainAsync(1, 2);
+        var isValid = await _repository.ValidateIntegrityChainAsync(AuditChainScope.SystemChainId, 1, 2);
 
         // Assert
         Assert.That(isValid, Is.False);
@@ -176,7 +177,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 3, "hash3", "hash1"); // gap: seq 2 missing
 
         // Act
-        var isValid = await _repository.ValidateIntegrityChainAsync(1, 3);
+        var isValid = await _repository.ValidateIntegrityChainAsync(AuditChainScope.SystemChainId, 1, 3);
 
         // Assert
         Assert.That(isValid, Is.False);
@@ -189,7 +190,7 @@ public class AuditIntegrityRepositoryTests
     public async Task ValidateIntegrityChainAsync_EmptyRange_ReturnsTrue()
     {
         // Act
-        var isValid = await _repository.ValidateIntegrityChainAsync(100, 200);
+        var isValid = await _repository.ValidateIntegrityChainAsync(AuditChainScope.SystemChainId, 100, 200);
 
         // Assert
         Assert.That(isValid, Is.True);
@@ -237,7 +238,7 @@ public class AuditIntegrityRepositoryTests
             await SeedIntegrity(Guid.NewGuid(), sequence, "hash", null);
         }
 
-        Assert.That(await _repository.IsSequenceContiguousAsync(), Is.EqualTo(expected));
+        Assert.That(await _repository.IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.EqualTo(expected));
     }
 
     #region GetByTrustedTimestampRangeAsync
@@ -294,7 +295,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(eventId, 1, "h1", null);
 
         // Act
-        var results = (await _repository.GetWithAuditEventsAsync()).ToList();
+        var results = (await _repository.GetWithAuditEventsAsync(AuditChainScope.SystemChainId)).ToList();
 
         // Assert
         Assert.That(results, Has.Count.EqualTo(1));
@@ -315,7 +316,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 3, "h3", "h2", trustedTimestamp: now);
 
         // Act
-        var results = (await _repository.GetWithAuditEventsAsync(now.AddDays(-5), now.AddDays(-1))).ToList();
+        var results = (await _repository.GetWithAuditEventsAsync(AuditChainScope.SystemChainId, now.AddDays(-5), now.AddDays(-1))).ToList();
 
         // Assert
         Assert.That(results, Has.Count.EqualTo(1));
@@ -333,7 +334,7 @@ public class AuditIntegrityRepositoryTests
         await SeedIntegrity(Guid.NewGuid(), 2, "h2", "h1");
 
         // Act
-        var results = (await _repository.GetWithAuditEventsAsync()).ToList();
+        var results = (await _repository.GetWithAuditEventsAsync(AuditChainScope.SystemChainId)).ToList();
 
         // Assert
         Assert.That(results, Has.Count.EqualTo(2));

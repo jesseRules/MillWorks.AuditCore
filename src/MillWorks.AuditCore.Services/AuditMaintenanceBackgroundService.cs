@@ -2,6 +2,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using MillWorks.AuditCore.Abstractions.Dto;
+using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.Services.Interfaces;
 using MillWorks.AuditCore.Services.TamperDetection.Interfaces;
 
@@ -144,14 +146,32 @@ public sealed class AuditMaintenanceBackgroundService : BackgroundService
 
         await complianceService.ApplyRetentionPolicyAsync(stoppingToken);
 
-        var tamperAlerts = await tamperService.DetectTamperingAsync(24, stoppingToken);
+        // Check every chain (each tenant's and the system chain), one page of chains at a time.
+        const int chainPageSize = 200;
+        var tamperAlerts = new List<TamperAlert>();
+        AuditChainScope? afterChain = null;
+        while (true)
+        {
+            var chains = await tamperService.ListChainsAsync(afterChain, chainPageSize, stoppingToken);
+            foreach (var chain in chains)
+            {
+                tamperAlerts.AddRange(await tamperService.DetectTamperingAsync(chain, 24, stoppingToken));
+            }
+
+            if (chains.Count < chainPageSize)
+                break;
+
+            afterChain = chains[^1];
+        }
+
         if (tamperAlerts.Count > 0)
         {
             _logger.LogCritical("TAMPERING DETECTED: {Count} alerts found!", tamperAlerts.Count);
             foreach (var alert in tamperAlerts)
             {
                 _logger.LogCritical(
-                    "Tamper Alert: {Type} - {Description} (Severity: {Severity})",
+                    "Tamper Alert in chain {ChainId}: {Type} - {Description} (Severity: {Severity})",
+                    alert.ChainId,
                     alert.AlertType,
                     alert.Description,
                     alert.Severity);

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MillWorks.AuditCore.Abstractions.Models;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using MillWorks.AuditCore.EntityFramework.Data;
 using MillWorks.AuditCore.EntityFramework.Entities;
@@ -49,7 +50,7 @@ public sealed class AuditSequenceIntegritySqliteTests : SqliteIntegrationFixture
         await using var context = new AuditDbContext(options);
         var repository = new AuditIntegrityRepository(context);
 
-        Assert.That(await repository.IsSequenceContiguousAsync(), Is.EqualTo(expected));
+        Assert.That(await repository.IsSequenceContiguousAsync(AuditChainScope.SystemChainId), Is.EqualTo(expected));
         Assert.That(commands, Has.Count.EqualTo(1));
         Assert.That(commands[0], Does.Contain("COUNT(*)").And.Contain("DISTINCT")
             .And.Contain("MIN(").And.Contain("MAX("));

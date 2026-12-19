@@ -456,6 +456,10 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
                         .HasColumnType("int")
                         .HasColumnName("AlgorithmVersion");
 
+                    b.Property<Guid>("ChainId")
+                        .HasColumnType("uniqueidentifier")
+                        .HasColumnName("ChainId");
+
                     b.Property<string>("Checksum")
                         .IsRequired()
                         .HasMaxLength(44)
@@ -518,15 +522,15 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex(new[] { "ChainId", "SequenceNumber" }, "IX_AuditIntegrity_ChainId_SequenceNumber")
+                        .IsUnique();
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "ChainId", "SequenceNumber" }, "IX_AuditIntegrity_ChainId_SequenceNumber"), new[] { "TrustedTimestamp" });
+
                     b.HasIndex(new[] { "EventId" }, "IX_AuditIntegrity_EventId")
                         .IsUnique();
 
                     b.HasIndex(new[] { "EventHash", "PreviousEventHash" }, "IX_AuditIntegrity_HashChain");
-
-                    b.HasIndex(new[] { "SequenceNumber" }, "IX_AuditIntegrity_SequenceNumber")
-                        .IsUnique();
-
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "SequenceNumber" }, "IX_AuditIntegrity_SequenceNumber"), new[] { "TrustedTimestamp" });
 
                     b.HasIndex(new[] { "TrustedTimestamp" }, "IX_AuditIntegrity_Timestamp");
 
