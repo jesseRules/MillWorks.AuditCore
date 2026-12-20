@@ -202,6 +202,67 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         Assert.That(isValid, Is.True);
     }
 
+    [TestCase("User", null)]
+    [TestCase(null, "123")]
+    [TestCase("", "")]
+    [TestCase(" ", "123")]
+    [TestCase("User", " ")]
+    [TestCase(null, null)]
+    public async Task VerifyRejectsMalformedStoredPairsOrMissingInsertionDate(string? entityType, string? entityId)
+    {
+        using var context = CreateContext();
+        var service = CreateService(new AuditEventRepository(context), new AuditIntegrityRepository(context),
+            Mock.Of<IAuditSecurityEventService>());
+        var evt = CreateAuditEvent();
+        evt.TenantId = Guid.NewGuid();
+        evt.EntityType = entityType;
+        evt.EntityId = entityId;
+        context.AuditEvents.Add(evt);
+        await context.SaveChangesAsync();
+        // Inserting a null date invokes the database default. Clear it on the stored row instead.
+        if (entityType is null && entityId is null)
+        {
+            evt.InsertedDate = null;
+            await context.SaveChangesAsync();
+        }
+        context.ChangeTracker.Clear();
+        var target = new AuditEventIntegrityTarget(evt.TenantId.Value, evt.EventId, entityType, entityId, evt.EventType);
+        Assert.That(await service.VerifyAsync(target), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EntityType = null, EntityId = null }), Is.Null);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task VerifyRecordlessEventRequiresExactScopeAndNeverRaisesAlerts(bool matchingEvidence)
+    {
+        using var context = CreateContext();
+        var security = new Mock<IAuditSecurityEventService>(MockBehavior.Strict);
+        var service = CreateService(new AuditEventRepository(context), new AuditIntegrityRepository(context), security.Object);
+        var evt = CreateAuditEvent(eventType: "Http.GET");
+        evt.TenantId = Guid.NewGuid();
+        evt.EntityId = evt.EntityType = null;
+        context.AuditEvents.Add(evt);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        var target = new AuditEventIntegrityTarget(evt.TenantId.Value, evt.EventId, null, null, evt.EventType);
+        Assert.That(await service.VerifyAsync(target), Is.False);
+        if (!matchingEvidence)
+            evt.JsonData = """{"action":"different fixture evidence"}""";
+        await SeedIntegrityRecordAsync(context, evt, sequenceNumber: 1);
+        context.ChangeTracker.Clear();
+
+        Assert.That(await service.VerifyAsync(target with { TenantId = Guid.NewGuid() }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { TenantId = Guid.Empty }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EventId = Guid.Empty }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EventType = null }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EventType = "http.get" }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EntityType = "User" }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EntityId = "123" }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EntityType = "", EntityId = " " }), Is.Null);
+        Assert.That(await service.VerifyAsync(target), Is.EqualTo(matchingEvidence));
+        security.VerifyNoOtherCalls();
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public async Task VerifyScopedEventHonorsExactScopeAndDoesNotRecordTamperAlerts(bool matchingEvidence)
@@ -221,7 +282,8 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         await SeedIntegrityRecordAsync(context, evt, sequenceNumber: 1);
         context.ChangeTracker.Clear();
 
-        var target = new AuditEventIntegrityTarget(evt.TenantId.Value, evt.EventId, evt.EntityType!, evt.EntityId!, evt.EventType);
+        var target = new AuditEventIntegrityTarget(evt.TenantId.Value, evt.EventId, evt.EntityType, evt.EntityId, evt.EventType);
+        Assert.That(await service.VerifyAsync(target with { EntityType = null, EntityId = null }), Is.Null);
         Assert.That(await service.VerifyAsync(target with { TenantId = Guid.NewGuid() }), Is.Null);
         Assert.That(await service.VerifyAsync(target with { EntityId = Guid.NewGuid().ToString("D") }), Is.Null);
         Assert.That(await service.VerifyAsync(target with { EntityType = "Other" }), Is.Null);

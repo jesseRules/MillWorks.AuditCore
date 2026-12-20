@@ -89,6 +89,22 @@ public sealed class PerTenantIntegrityChainSqlServerTests
     }
 
     [Test]
+    public async Task RecordlessVerificationMatchesExactEventTypeEvenWithCaseInsensitiveCollation()
+    {
+        var tenant = Guid.NewGuid();
+        var evt = (await SeedEventsAsync(tenant)).Single();
+        await using var context = CreateContext();
+        var service = CreateService(context);
+        var target = new AuditEventIntegrityTarget(tenant, evt.EventId, null, null, evt.EventType);
+        Assert.That(await service.VerifyAsync(target), Is.False);
+        await AppendOnOwnConnectionAsync(evt);
+        Assert.That(await service.VerifyAsync(target), Is.True);
+        Assert.That(await service.VerifyAsync(target with { EventType = "chain.sqlserver.test" }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { EventType = null }), Is.Null);
+        Assert.That(await service.VerifyAsync(target with { TenantId = Guid.NewGuid() }), Is.Null);
+    }
+
+    [Test]
     public async Task Migration_PutsExistingRowsInSystemChain_AndDownRestoresPreviousShape()
     {
         var tenant = Guid.NewGuid();

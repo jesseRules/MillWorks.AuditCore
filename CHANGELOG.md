@@ -1,3 +1,7 @@
+## 1.16.0-dev.5 — 2026-12-20
+
+- MW-AUDITCORE-061 allows an authorized tenant event with no record to be verified with two null entity fields. Both fields must still match the stored event exactly. Partial or blank identities remain unavailable. No schema change.
+
 ## 1.16.0-dev.4 — 2026-12-20
 
 - Request audit events now record the user when authentication runs after the audit middleware. The event is created before the rest of the pipeline, so it previously kept the user name "System" and no user id in that ordering. The middleware now reads the authenticated principal once the request has completed and sets the user name, user id, identity id and full name on the event. Hosts that place the middleware after authentication see no change.

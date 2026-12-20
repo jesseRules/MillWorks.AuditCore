@@ -570,7 +570,8 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
     {
         ArgumentNullException.ThrowIfNull(target);
         if (target.TenantId == Guid.Empty || target.EventId == Guid.Empty ||
-            string.IsNullOrWhiteSpace(target.EntityType) || string.IsNullOrWhiteSpace(target.EntityId))
+            ((target.EntityType is not null || target.EntityId is not null) &&
+             (string.IsNullOrWhiteSpace(target.EntityType) || string.IsNullOrWhiteSpace(target.EntityId))))
             return null;
 
         var auditEvent = await _auditEventRepository.FirstOrDefaultAsync(

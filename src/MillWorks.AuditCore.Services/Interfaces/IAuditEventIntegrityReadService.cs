@@ -10,6 +10,6 @@ public interface IAuditEventIntegrityReadService
     Task<bool?> VerifyAsync(AuditEventIntegrityTarget target, CancellationToken cancellationToken = default);
 }
 
-/// <summary>The tenant and resource identity of an event authorized for verification.</summary>
-public sealed record AuditEventIntegrityTarget(Guid TenantId, Guid EventId, string EntityType, string EntityId,
+/// <summary>The tenant and resource identity of an event authorized for verification. Both entity fields must be nonblank or both null for a recordless event.</summary>
+public sealed record AuditEventIntegrityTarget(Guid TenantId, Guid EventId, string? EntityType, string? EntityId,
     string? EventType);
