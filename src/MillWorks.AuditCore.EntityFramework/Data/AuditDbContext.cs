@@ -308,6 +308,15 @@ public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContext
                 // is a no-op / unsupported on the SQLite and InMemory providers.
                 entity.HasIndex(static e => new { e.InsertedDate, e.EventType }, "IX_AuditEvents_Date_Type")
                     .IncludeProperties(static e => e.User);
+
+                // A host's tenant-wide audit views count, group and page one tenant's events over a
+                // date range. Without the tenant in the key those reads scan every tenant's rows for
+                // the range. The included columns let the totals, per-type and per-user counts stay
+                // in the index; a page of events still looks up its display columns.
+                entity.HasIndex(static e => new { e.TenantId, e.InsertedDate, e.EventId })
+                    .IsDescending(false, true, true)
+                    .HasDatabaseName("IX_AuditEvents_Tenant_Date_EventId")
+                    .IncludeProperties(static e => new { e.EventType, e.UserId, e.User });
             }
         });
 

@@ -35,6 +35,13 @@ public sealed class AuditMiddlewareOptions
     public bool AuditWritesOnly { get; set; }
 
     /// <summary>
+    /// Claim that carries the host's user identifier as a GUID. Its value is stored as the event's
+    /// user id. Hosts whose name-identifier claim is that GUID set this to
+    /// <see cref="System.Security.Claims.ClaimTypes.NameIdentifier"/>.
+    /// </summary>
+    public string UserIdClaimType { get; set; } = "AppUserId";
+
+    /// <summary>
     /// Maximum number of deferred request-audit events buffered in the default in-process queue.
     /// </summary>
     public int QueueCapacity { get; set; } = 1000;
@@ -75,6 +82,12 @@ internal sealed class AuditMiddlewareOptionsValidator : IValidateOptions<AuditMi
         {
             failures.Add(
                 $"{nameof(AuditMiddlewareOptions.QueueCapacity)} must be > 0.");
+        }
+
+        if (string.IsNullOrWhiteSpace(options.UserIdClaimType))
+        {
+            failures.Add(
+                $"{nameof(AuditMiddlewareOptions.UserIdClaimType)} must name a claim type.");
         }
 
         if (options.EnqueueTimeout < TimeSpan.Zero)

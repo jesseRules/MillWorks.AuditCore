@@ -450,4 +450,78 @@ public class AuditContextMiddlewareTests
         Assert.That(dispatched!.CustomFields.TryGetValue("TenantId", out var value), Is.EqualTo(authorized));
         if (authorized) Assert.That(value, Is.EqualTo(owner));
     }
+
+    private async Task<AuditEvent> DispatchWithUserSetDownstream(ClaimsPrincipal? user,
+        AuditMiddlewareOptions? options = null)
+    {
+        _httpContext.Request.Path = "/api/orders";
+        _httpContext.Request.Method = "POST";
+        AuditEvent? dispatched = null;
+        _mockRequestAuditDispatcher
+            .Setup(x => x.DispatchAsync(It.IsAny<AuditEvent>(), It.IsAny<CancellationToken>()))
+            .Callback((AuditEvent evt, CancellationToken _) => dispatched = evt)
+            .Returns(ValueTask.CompletedTask);
+
+        await CreateMiddleware(options).InvokeAsync(_httpContext, ctx =>
+        {
+            // Authentication placed after this middleware sets the user here.
+            if (user != null) ctx.User = user;
+            return Task.CompletedTask;
+        });
+
+        Assert.That(dispatched, Is.Not.Null);
+        return dispatched!;
+    }
+
+    private static ClaimsPrincipal SignedIn(params Claim[] claims) =>
+        new(new ClaimsIdentity(claims, "fixture"));
+
+    [Test]
+    public async Task RequestEvent_TakesTheUserAuthenticatedLaterInThePipeline()
+    {
+        var appUser = Guid.NewGuid();
+        var dispatched = await DispatchWithUserSetDownstream(SignedIn(
+            new Claim(ClaimTypes.NameIdentifier, "identity-7"),
+            new Claim(ClaimTypes.Email, "pat@example.test"),
+            new Claim(ClaimTypes.Name, "Pat Example"),
+            new Claim("AppUserId", appUser.ToString())));
+
+        Assert.That(dispatched.Environment.UserName, Is.EqualTo("pat@example.test"));
+        Assert.That(dispatched.CustomFields["UserEmail"], Is.EqualTo("pat@example.test"));
+        Assert.That(dispatched.CustomFields["AspNetUserId"], Is.EqualTo("identity-7"));
+        Assert.That(dispatched.CustomFields["UserFullName"], Is.EqualTo("Pat Example"));
+        Assert.That(dispatched.CustomFields["UserId"], Is.EqualTo(appUser));
+    }
+
+    [Test]
+    public async Task RequestEvent_ReadsTheUserIdFromTheConfiguredClaim()
+    {
+        var user = Guid.NewGuid();
+        var dispatched = await DispatchWithUserSetDownstream(
+            SignedIn(new Claim(ClaimTypes.NameIdentifier, user.ToString()), new Claim(ClaimTypes.Email, "")),
+            new AuditMiddlewareOptions { UserIdClaimType = ClaimTypes.NameIdentifier });
+
+        Assert.That(dispatched.CustomFields["UserId"], Is.EqualTo(user));
+        Assert.That(dispatched.CustomFields["AspNetUserId"], Is.EqualTo(user.ToString()));
+        Assert.That(dispatched.CustomFields.ContainsKey("UserEmail"), Is.False);
+    }
+
+    [Test]
+    public async Task RequestEvent_WithoutTheConfiguredClaim_StoresNoUserId()
+    {
+        var dispatched = await DispatchWithUserSetDownstream(
+            SignedIn(new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())));
+
+        Assert.That(dispatched.CustomFields.ContainsKey("UserId"), Is.False);
+    }
+
+    [Test]
+    public async Task RequestEvent_ForARequestThatNeverAuthenticates_KeepsNoUser()
+    {
+        var dispatched = await DispatchWithUserSetDownstream(user: null);
+
+        Assert.That(dispatched.CustomFields.ContainsKey("UserId"), Is.False);
+        Assert.That(dispatched.CustomFields.ContainsKey("AspNetUserId"), Is.False);
+        Assert.That(dispatched.CustomFields.ContainsKey("UserEmail"), Is.False);
+    }
 }

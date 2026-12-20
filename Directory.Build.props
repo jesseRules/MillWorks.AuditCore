@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <!-- Default version; synchronize any project-level Version overrides for coordinated releases. -->
-        <Version>1.16.0-dev.3</Version>
+        <Version>1.16.0-dev.4</Version>
         <AssemblyVersion>1.16.0.0</AssemblyVersion>
         <FileVersion>1.16.0.0</FileVersion>
 
@@ -19,7 +19,9 @@
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageTags>audit;logging;compliance;security;tamper-detection;efcore;aspnetcore</PackageTags>
-        <PackageReleaseNotes>v1.16.0-dev.3: Bound scoped compliance evidence, retain full statistics and refuse partial validation. No schema changes.
+        <PackageReleaseNotes>v1.16.0-dev.4: Request audit events record the user authenticated later in the pipeline; new UserIdClaimType option; adds index IX_AuditEvents_Tenant_Date_EventId (migration 20261220170301).
+
+v1.16.0-dev.3: Bound scoped compliance evidence, retain full statistics and refuse partial validation. No schema changes.
 
 v1.16.0-dev.2: Add IAuditIntegrityRebuildService, a one-time operator upgrade that replaces integrity records written before per-tenant chains with records in each event's own chain. Audit events are not changed. No schema changes from dev.1.
 

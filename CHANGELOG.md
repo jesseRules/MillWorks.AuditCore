@@ -1,4 +1,12 @@
-## 1.16.0-dev.2 — 2026-12-19 (not published)
+## 1.16.0-dev.4 — 2026-12-20
+
+- Request audit events now record the user when authentication runs after the audit middleware. The event is created before the rest of the pipeline, so it previously kept the user name "System" and no user id in that ordering. The middleware now reads the authenticated principal once the request has completed and sets the user name, user id, identity id and full name on the event. Hosts that place the middleware after authentication see no change.
+- New `AuditMiddlewareOptions.UserIdClaimType` (default `AppUserId`) names the claim that holds the host's user id as a GUID. A host whose name-identifier claim is that GUID sets it to `ClaimTypes.NameIdentifier`. Without a matching GUID claim no user id is stored, as before.
+- A blank e-mail or name claim is now treated as absent, so the user name falls back to the identity name and is not stored as an empty string.
+- Schema: migration `20261220170301_AddAuditEventTenantDateIndex` adds index `IX_AuditEvents_Tenant_Date_EventId` on `audit.AuditEvents` (`TenantId`, `InsertedDate` descending, `EventId` descending) including `EventType`, `AppUserId` and `User`, for a host's tenant-wide counts and pages over a date range.
+- Request events written before this version are not changed.
+
+## 1.16.0-dev.2 — 2026-12-19
 
 - Add `IAuditIntegrityRebuildService.RebuildLegacyChainsAsync`. It removes integrity records written before algorithm version 4, which all sit in the system chain, and writes a new record for each of their events in the chain the event's tenant owns. Audit events are not changed or deleted.
 - The rebuild discards the previous chain. New records are signed at rebuild time with the current key and carry the rebuild time as their trusted timestamp, so the first scans afterwards cover every rebuilt record. Evidence that the old chain was intact is lost; the host operator decides whether that is acceptable. The library does not authorize the caller.
@@ -8,7 +16,7 @@
 - No schema changes from dev.1.
 - Checked on 2026-12-19: 6 SQLite tests; on the port 1435 SQL Server, 2,400 events in three chains rebuilt in 1.2 s with batches of 500, every chain contiguous and valid, second run a no-op.
 
-## 1.16.0-dev.1 — 2026-12-19 (not published)
+## 1.16.0-dev.1 — 2026-12-19
 
 Per-tenant integrity chains (MW-AUDITCORE-057). Breaking for hosts that call the verification API.
 

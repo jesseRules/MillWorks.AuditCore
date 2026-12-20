@@ -95,6 +95,7 @@ public sealed class AuditContextMiddleware(
                     requestAuditEvent.CustomFields.Remove("TenantId");
                     if (context.Features.Get<AuthorizedAuditTenant>() is { TenantId: var owner } && owner != Guid.Empty)
                         requestAuditEvent.CustomFields["TenantId"] = owner;
+                    ApplyAuthenticatedUser(context.User, requestAuditEvent);
                     requestAuditEvent.EndDate = DateTimeOffset.UtcNow;
                     requestAuditEvent.CalculateDuration();
                     requestAuditEvent.CustomFields["StatusCode"] = context.Response.StatusCode;
@@ -155,20 +156,13 @@ public sealed class AuditContextMiddleware(
         auditContext.RequestPath = context.Request.Path.ToString();
         auditContext.RequestMethod = context.Request.Method;
 
-        if (context.User.Identity?.IsAuthenticated != true) return;
-        Claim? userIdClaim = context.User.FindFirst(ClaimTypes.NameIdentifier);
-        Claim? emailClaim = context.User.FindFirst(ClaimTypes.Email);
-        Claim? nameClaim = context.User.FindFirst(ClaimTypes.Name);
+        if (ReadUser(context.User) is not { } user) return;
 
-        auditContext.AspNetUserId = userIdClaim?.Value;
-        auditContext.UserEmail = emailClaim?.Value ?? context.User.Identity.Name;
-        auditContext.UserFullName = nameClaim?.Value;
-
-        Claim? appUserIdClaim = context.User.FindFirst("AppUserId");
-        if (appUserIdClaim != null && Guid.TryParse(appUserIdClaim.Value, out Guid appUserId))
-        {
-            auditContext.UserId = appUserId;
-        }
+        auditContext.AspNetUserId = user.AspNetUserId;
+        auditContext.UserEmail = user.Name;
+        auditContext.UserFullName = user.FullName;
+        if (user.UserId is { } userId)
+            auditContext.UserId = userId;
 
         Claim? tenantIdClaim = context.User.FindFirst("TenantId");
         if (tenantIdClaim != null && Guid.TryParse(tenantIdClaim.Value, out Guid tenantId))
@@ -178,6 +172,46 @@ public sealed class AuditContextMiddleware(
 
         logger.LogDebug("Audit context populated for authenticated user {UserId}", auditContext.AspNetUserId);
     }
+
+    /// <summary>
+    /// The request event is created before the rest of the pipeline runs. When authentication runs
+    /// after this middleware, the user is only known once the request has completed, so the event
+    /// takes its user from the principal the pipeline ended with.
+    /// </summary>
+    private void ApplyAuthenticatedUser(ClaimsPrincipal principal, AuditEvent auditEvent)
+    {
+        if (ReadUser(principal) is not { } user) return;
+
+        if (user.AspNetUserId != null)
+            auditEvent.CustomFields["AspNetUserId"] = user.AspNetUserId;
+        if (user.UserId is { } userId)
+            auditEvent.CustomFields["UserId"] = userId;
+        if (user.FullName != null)
+            auditEvent.CustomFields["UserFullName"] = user.FullName;
+        if (user.Name != null)
+        {
+            auditEvent.CustomFields["UserEmail"] = user.Name;
+            auditEvent.Environment.UserName = user.Name;
+        }
+    }
+
+    private RequestUser? ReadUser(ClaimsPrincipal principal)
+    {
+        if (principal.Identity?.IsAuthenticated != true) return null;
+
+        Guid? userId = Guid.TryParse(principal.FindFirst(options.Value.UserIdClaimType)?.Value, out Guid parsed)
+            ? parsed
+            : null;
+        return new RequestUser(
+            Present(principal.FindFirst(ClaimTypes.NameIdentifier)?.Value),
+            userId,
+            Present(principal.FindFirst(ClaimTypes.Email)?.Value) ?? Present(principal.Identity.Name),
+            Present(principal.FindFirst(ClaimTypes.Name)?.Value));
+
+        static string? Present(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private readonly record struct RequestUser(string? AspNetUserId, Guid? UserId, string? Name, string? FullName);
 
     private string ResolveCorrelationId(HttpContext context)
     {

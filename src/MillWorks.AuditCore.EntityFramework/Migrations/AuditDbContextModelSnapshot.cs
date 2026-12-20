@@ -425,6 +425,12 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
                         .IsDescending()
                         .HasDatabaseName("IX_AuditEvents_Date_EventId");
 
+                    b.HasIndex("TenantId", "InsertedDate", "EventId")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("IX_AuditEvents_Tenant_Date_EventId");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("TenantId", "InsertedDate", "EventId"), new[] { "EventType", "UserId", "User" });
+
                     b.HasIndex(new[] { "AspNetUserId" }, "IX_AuditEvents_AspNetUserId");
 
                     b.HasIndex(new[] { "CorrelationId" }, "IX_AuditEvents_CorrelationId");
