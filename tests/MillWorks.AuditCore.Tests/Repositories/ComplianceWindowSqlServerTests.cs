@@ -107,8 +107,51 @@ public sealed class ComplianceWindowSqlServerTests
         }
         var platform = await repo.ReadComplianceAsync(ComplianceScope.Unattributed,
             end.AddDays(-1), end, null, CancellationToken.None);
-        Assert.That(platform.Events, Has.Count.EqualTo(42511));
+        Assert.That(platform.Events, Has.Count.EqualTo(ComplianceEvidence.RowLimit));
+        Assert.That(platform.IsTruncated, Is.True);
+        Assert.That(platform.TotalEvents, Is.EqualTo(42511));
+        Assert.That(platform.Unprotected, Is.EqualTo(42511));
+        Assert.That(platform.Events.All(e => e.TenantId is null && e.JsonData is null), Is.True);
         Assert.That(platform.Users, Is.Zero);
+
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE TOP (10000) audit.AuditEvents SET EventType = 'UserUpdate'
+            WHERE TenantId IS NULL;
+            """);
+        var exact = await repo.ReadComplianceAsync(ComplianceScope.Unattributed,
+            end.AddDays(-1), end, ["userupdate"], CancellationToken.None);
+        Assert.That(exact.Events, Has.Count.EqualTo(ComplianceEvidence.RowLimit));
+        Assert.That(exact.IsTruncated, Is.False);
+        Assert.That(exact.Users, Is.EqualTo(10000));
+        Assert.That(exact.Updates, Is.EqualTo(10000));
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE TOP (1) audit.AuditEvents SET EventType = 'UserUpdate'
+            WHERE TenantId IS NULL AND EventType = 'Http.GET';
+            """);
+        var over = await repo.ReadComplianceAsync(ComplianceScope.Unattributed,
+            end.AddDays(-1), end, ["userupdate"], CancellationToken.None);
+        Assert.That(over.Events, Has.Count.EqualTo(ComplianceEvidence.RowLimit));
+        Assert.That(over.IsTruncated, Is.True);
+        Assert.That(over.Users, Is.EqualTo(10001));
+        Assert.That(over.Updates, Is.EqualTo(10001));
+        Assert.That(over.TotalEvents, Is.EqualTo(10001));
+
+        // An exclusive table lock holds the actual SQL command until the caller cancels.
+        await using var blocker = new SqlConnection(_connection);
+        await blocker.OpenAsync();
+        await using var tx = (SqlTransaction)await blocker.BeginTransactionAsync();
+        await using var command = blocker.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SELECT COUNT(*) FROM audit.AuditEvents WITH (TABLOCKX, HOLDLOCK)";
+        await command.ExecuteScalarAsync();
+        using var cancel = new CancellationTokenSource();
+        var pending = repo.ReadComplianceAsync(ComplianceScope.Unattributed,
+            end.AddDays(-1), end, null, cancel.Token);
+        await Task.Delay(150);
+        Assert.That(pending.IsCompleted, Is.False);
+        await cancel.CancelAsync();
+        await Assert.CatchAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        await tx.RollbackAsync();
     }
 
     private static async Task Execute(string connectionString, string sql)

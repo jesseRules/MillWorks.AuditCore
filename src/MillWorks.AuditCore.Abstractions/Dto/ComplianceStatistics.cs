@@ -9,7 +9,7 @@ namespace MillWorks.AuditCore.Abstractions.Dto;
 public sealed class ComplianceStatistics
 {
     /// <summary>
-    /// Total number of audit events evaluated.
+    /// Total matching audit events, including any omitted from validation.
     /// </summary>
     [Required]
     [Range(0, int.MaxValue)]

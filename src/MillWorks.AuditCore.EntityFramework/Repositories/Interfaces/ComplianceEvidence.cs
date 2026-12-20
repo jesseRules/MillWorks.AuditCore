@@ -27,4 +27,14 @@ public interface IComplianceScopeProvider
 
 /// <summary>Validator inputs and database-collation matches from one statement.</summary>
 public sealed record ComplianceEvidence(List<AuditEventEntity> Events, int Unprotected,
-    int Users, int Updates, int Security, int Deletes);
+    int Users, int Updates, int Security, int Deletes)
+{
+    /// <summary>Maximum projected events per authorized window.</summary>
+    public const int RowLimit = 10_000;
+
+    /// <summary>All matching rows, including those omitted from the projection.</summary>
+    public int TotalEvents { get; init; } = Events.Count;
+
+    /// <summary>Content rules require a complete projection.</summary>
+    public bool IsTruncated => TotalEvents != Events.Count;
+}

@@ -7,7 +7,7 @@ namespace MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 /// </summary>
 public interface IAuditEventRepository : IRepository<AuditEventEntity>
 {
-    /// <summary>Collect one authorized window without payloads or sample truncation.</summary>
+    /// <summary>Collect one authorized window with full statistics and bounded payload-free rows.</summary>
     Task<ComplianceEvidence> ReadComplianceAsync(ComplianceScope scope, DateTimeOffset start,
         DateTimeOffset end, string[]? types, CancellationToken ct);
 

@@ -9,6 +9,9 @@ namespace MillWorks.AuditCore.Services.Database.Options;
 /// </summary>
 public sealed class ComplianceOptions
 {
+    /// <summary>Maximum elapsed days in one evidence request.</summary>
+    public int MaxReportDays { get; set; } = 90;
+
     /// <summary>
     /// Compliance standards to validate against
     /// </summary>
@@ -65,6 +68,9 @@ internal sealed class ComplianceOptionsValidator : IValidateOptions<ComplianceOp
     public ValidateOptionsResult Validate(string? name, ComplianceOptions options)
     {
         var failures = new List<string>();
+
+        if (options.MaxReportDays <= 0)
+            failures.Add($"{nameof(ComplianceOptions.MaxReportDays)} must be > 0.");
 
         if (options.DataRetentionDays <= 0)
         {

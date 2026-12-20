@@ -845,4 +845,43 @@ public class AuditComplianceServiceTests
 
         Assert.That(ex.Message, Does.Contain("not supported"));
     }
+
+    [Test]
+    public async Task InvalidWindowsAndCancellationStopBeforeReading()
+    {
+        var end = DateTimeOffset.UtcNow;
+        _mockComplianceOptions.Object.Value.MaxReportDays = 2;
+        await Assert.ThrowsAsync<ComplianceRangeException>(() => _complianceService
+            .GenerateComplianceReportAsync(ComplianceStandard.SOC2, end.AddDays(-2).AddTicks(-1), end));
+        await Assert.ThrowsAsync<ComplianceRangeException>(() => _complianceService
+            .GetComplianceStatisticsAsync(end, end.AddTicks(-1)));
+        await Assert.ThrowsAsync<ComplianceRangeException>(() => _complianceService
+            .ValidateEventTypeComplianceAsync("Login", ComplianceStandard.SOC2, end.AddDays(-3), end));
+        await Assert.CatchAsync<OperationCanceledException>(() => _complianceService
+            .GenerateComplianceReportAsync(ComplianceStandard.SOC2, end, end, new CancellationToken(true)));
+        _mockAuditEventRepository.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task PartialEvidencePreservesTotalsButCannotPassOrProduceRuleDecisions()
+    {
+        var end = DateTimeOffset.UtcNow;
+        var start = end.AddDays(-90);
+        using var source = new CancellationTokenSource();
+        _mockAuditEventRepository.Setup(x => x.ReadComplianceAsync(ComplianceScope.Unattributed,
+                start, end, It.IsAny<string[]?>(), source.Token))
+            .ReturnsAsync(new ComplianceEvidence([new()], 1, 7, 0, 0, 0) { TotalEvents = 11 });
+        var report = await _complianceService.GenerateComplianceReportAsync(
+            ComplianceStandard.SOC2, start, end, source.Token);
+        Assert.That(report.IsTruncated, Is.True);
+        Assert.That(report.IsCompliant, Is.False);
+        Assert.That(report.EvaluatedEvents, Is.Zero);
+        Assert.That(report.Statistics.TotalEvents, Is.EqualTo(11));
+        Assert.That(report.Statistics.UserAccessEvents, Is.EqualTo(7));
+        Assert.That(report.UnattributedEvents, Is.EqualTo(11));
+        Assert.That(report.ValidationResults.Single().RuleName, Is.EqualTo("InsufficientEvidence"));
+        var results = await _complianceService.ValidateEventTypeComplianceAsync(
+            "Login", ComplianceStandard.SOC2, start, end, source.Token);
+        Assert.That(results.Single().Passed, Is.False);
+    }
 }

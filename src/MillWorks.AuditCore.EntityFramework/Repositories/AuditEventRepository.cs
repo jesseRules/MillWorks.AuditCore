@@ -23,35 +23,51 @@ public sealed class AuditEventRepository(AuditDbContext context)
         if (types is { Length: > 0 })
             query = query.Where(e => e.EventType != null && types.Contains(e.EventType));
 
-        // Keep Contains in SQL for database collation. Stream once so content and counts
-        // describe the same rows even while new audit events arrive.
-        var rows = query.Select(e => new
+        // Aggregate the entire authorized set using database collation. Join the single
+        // summary to bounded details in the same statement, never fetching JsonData.
+        var totals = query.GroupBy(_ => 1).Select(g => new
         {
-            Event = new AuditEventEntity
-            {
-                EventId = e.EventId, TenantId = e.TenantId, InsertedDate = e.InsertedDate,
-                EventType = e.EventType, User = e.User, Action = e.Action, EntityType = e.EntityType,
-                IpAddress = e.IpAddress, MachineName = e.MachineName, AssemblyName = e.AssemblyName,
-                CorrelationId = e.CorrelationId
-            },
-            Missing = e.AuditIntegrity == null,
-            User = e.EventType != null && e.EventType.Contains("User"),
-            Update = e.EventType != null && e.EventType.Contains("Update"),
-            Security = e.EventType != null && e.EventType.Contains("Security"),
-            Delete = e.EventType != null && e.EventType.Contains("Delete")
+            Total = g.Count(),
+            Missing = g.Count(e => e.AuditIntegrity == null),
+            Users = g.Count(e => e.EventType != null && e.EventType.Contains("User")),
+            Updates = g.Count(e => e.EventType != null && e.EventType.Contains("Update")),
+            Security = g.Count(e => e.EventType != null && e.EventType.Contains("Security")),
+            Deletes = g.Count(e => e.EventType != null && e.EventType.Contains("Delete"))
         });
-        List<AuditEventEntity> events = [];
-        int missing = 0, users = 0, updates = 0, security = 0, deletes = 0;
-        await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(ct))
+        var details = query.OrderBy(e => e.InsertedDate).ThenBy(e => e.EventId)
+            .Take(ComplianceEvidence.RowLimit);
+        var rows = from summary in totals
+                   from e in details
+                   orderby e.InsertedDate, e.EventId
+                   select new
+                   {
+                       summary,
+                       Event = new AuditEventEntity
+                       {
+                           EventId = e.EventId, TenantId = e.TenantId, InsertedDate = e.InsertedDate,
+                           EventType = e.EventType, User = e.User, Action = e.Action, EntityType = e.EntityType,
+                           IpAddress = e.IpAddress, MachineName = e.MachineName, AssemblyName = e.AssemblyName,
+                           CorrelationId = e.CorrelationId
+                       }
+                   };
+        ComplianceEvidence? evidence = null;
+        try
         {
-            events.Add(row.Event);
-            if (row.Missing) missing++;
-            if (row.User) users++;
-            if (row.Update) updates++;
-            if (row.Security) security++;
-            if (row.Delete) deletes++;
+            await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(ct))
+            {
+                var counts = row.summary;
+                evidence ??= new ComplianceEvidence([], counts.Missing, counts.Users, counts.Updates,
+                    counts.Security, counts.Deletes) { TotalEvents = counts.Total };
+                evidence.Events.Add(row.Event);
+            }
         }
-        return new(events, missing, users, updates, security, deletes);
+        catch (System.Data.Common.DbException ex) when (ct.IsCancellationRequested)
+        {
+            // SqlClient can surface cancellation of an executing reader as a provider error.
+            throw new OperationCanceledException("Compliance read cancelled.", ex, ct);
+        }
+        ct.ThrowIfCancellationRequested();
+        return evidence ?? new([], 0, 0, 0, 0, 0);
     }
 
 

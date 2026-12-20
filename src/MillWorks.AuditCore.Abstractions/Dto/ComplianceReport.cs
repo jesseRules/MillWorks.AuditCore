@@ -8,6 +8,14 @@ namespace MillWorks.AuditCore.Abstractions.Dto;
 /// </summary>
 public sealed class ComplianceReport
 {
+    /// <summary>True when the evidence exceeded the projection limit. Rules were not evaluated.</summary>
+    [JsonPropertyName("is_truncated")]
+    public bool IsTruncated { get; set; }
+
+    /// <summary>Events submitted to validators, excluding any incomplete window.</summary>
+    [JsonPropertyName("evaluated_events")]
+    public int EvaluatedEvents { get; set; }
+
     /// <summary>Authorized tenant, absent for unattributed platform evidence.</summary>
     [JsonPropertyName("tenant_id")]
     public Guid? TenantId { get; set; }

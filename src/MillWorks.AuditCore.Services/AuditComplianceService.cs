@@ -83,6 +83,7 @@ public sealed class AuditComplianceService : IAuditComplianceService
         DateTimeOffset endDate,
         CancellationToken cancellationToken = default)
     {
+        ValidateWindow(startDate, endDate, cancellationToken);
         var report = new ComplianceReport
         {
             Standard = standard,
@@ -96,7 +97,6 @@ public sealed class AuditComplianceService : IAuditComplianceService
             throw new NotSupportedException($"Compliance standard {standard} not supported");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
         var scope = RequireScope();
         var key = (scope, startDate, endDate);
         var window = _window;
@@ -106,12 +106,23 @@ public sealed class AuditComplianceService : IAuditComplianceService
 
         var evidence = window.Evidence;
         report.TenantId = scope.TenantId;
-        report.UnattributedEvents = scope.TenantId is null ? evidence.Events.Count : 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        report.UnattributedEvents = scope.TenantId is null ? evidence.TotalEvents : 0;
+        report.IsTruncated = evidence.IsTruncated;
+        report.EvaluatedEvents = evidence.IsTruncated ? 0 : evidence.Events.Count;
         report.ValidationResults = await ValidateAsync(validator, evidence);
-        report.IsCompliant = report.ValidationResults.All(static r => r.Passed);
+        cancellationToken.ThrowIfCancellationRequested();
+        report.IsCompliant = !report.IsTruncated && report.ValidationResults.All(static r => r.Passed);
         report.Recommendations = validator.GenerateRecommendations(report.ValidationResults);
         report.Statistics = Statistics(evidence);
         return report;
+    }
+
+    private void ValidateWindow(DateTimeOffset start, DateTimeOffset end, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (end < start || (end - start).TotalDays > _complianceOptions.MaxReportDays)
+            throw new ComplianceRangeException(_complianceOptions.MaxReportDays);
     }
 
     // Scoped service, sequential execution. Retain at most one tenant/window.
@@ -125,6 +136,12 @@ public sealed class AuditComplianceService : IAuditComplianceService
     private async Task<List<AuditValidationResult>> ValidateAsync(IComplianceValidator validator,
         ComplianceEvidence evidence)
     {
+        if (evidence.IsTruncated)
+            return [new AuditValidationResult
+            {
+                RuleName = "InsufficientEvidence", Passed = false,
+                Message = "Compliance evidence was truncated. Request a smaller window."
+            }];
         var context = ComplianceValidationContext.FromEvents(evidence.Events) with
         {
             UnprotectedEventCount = evidence.Unprotected,
@@ -142,7 +159,7 @@ public sealed class AuditComplianceService : IAuditComplianceService
 
     private static ComplianceStatistics Statistics(ComplianceEvidence evidence) => new()
     {
-        TotalEvents = evidence.Events.Count, UserAccessEvents = evidence.Users,
+        TotalEvents = evidence.TotalEvents, UserAccessEvents = evidence.Users,
         DataModificationEvents = evidence.Updates, SecurityEvents = evidence.Security,
         HighRiskEvents = evidence.Deletes
     };
@@ -500,6 +517,7 @@ public sealed class AuditComplianceService : IAuditComplianceService
         IEnumerable<string>? eventTypes = null,
         CancellationToken cancellationToken = default)
     {
+        ValidateWindow(startDate, endDate, cancellationToken);
         return Statistics(await _auditEventRepository.ReadComplianceAsync(
             RequireScope(), startDate, endDate, eventTypes?.ToArray(), cancellationToken));
     }
@@ -525,6 +543,7 @@ public sealed class AuditComplianceService : IAuditComplianceService
             throw new NotSupportedException($"Compliance standard {standard} not supported");
         }
 
+        ValidateWindow(startDate, endDate, cancellationToken);
         var evidence = await _auditEventRepository.ReadComplianceAsync(
             RequireScope(), startDate, endDate, [eventType], cancellationToken);
         return await ValidateAsync(validator, evidence);
