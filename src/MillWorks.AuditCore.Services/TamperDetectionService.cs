@@ -729,7 +729,7 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
 
         while (true)
         {
-            var page = await _auditIntegrityRepository.GetWithAuditEventsAfterSequenceAsync(
+            var page = await _auditIntegrityRepository.GetVerificationPageAsync(
                 chainId, startDate, endDate, afterSequence, pageSize, cancellationToken);
 
             if (page.Count == 0)

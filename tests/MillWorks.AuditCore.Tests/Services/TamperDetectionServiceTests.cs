@@ -629,7 +629,7 @@ public class TamperDetectionServiceTests
 
         _mockAuditIntegrityRepository
             .Setup(static x =>
-                x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+                x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                     It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
@@ -667,7 +667,7 @@ public class TamperDetectionServiceTests
 
         _mockAuditIntegrityRepository
             .Setup(static x =>
-                x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+                x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                     It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
@@ -722,13 +722,13 @@ public class TamperDetectionServiceTests
             .ReturnsAsync(integrityRecords.Count);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
 
         // Return empty for subsequent pages
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.Is<long>(static s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
@@ -999,12 +999,12 @@ public class TamperDetectionServiceTests
             .ReturnsAsync(integrityRecords.Count);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.Is<long>(static s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
@@ -1065,12 +1065,12 @@ public class TamperDetectionServiceTests
             .ReturnsAsync(integrityRecords.Count);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.Is<long>(static s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 

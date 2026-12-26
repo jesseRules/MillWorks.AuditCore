@@ -169,7 +169,7 @@ public class TamperDetectionServiceEdgeCaseTests
             .ReturnsAsync(integrityRecords.Count);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetWithAuditEventsAfterSequenceAsync(
+            .Setup(static x => x.GetVerificationPageAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<DateTimeOffset?>(),
@@ -208,7 +208,7 @@ public class TamperDetectionServiceEdgeCaseTests
             .ReturnsAsync(0);
 
         _mockAuditIntegrityRepository
-            .Setup(x => x.GetWithAuditEventsAfterSequenceAsync(
+            .Setup(x => x.GetVerificationPageAsync(
                 It.IsAny<Guid>(),
                 startDate,
                 endDate,

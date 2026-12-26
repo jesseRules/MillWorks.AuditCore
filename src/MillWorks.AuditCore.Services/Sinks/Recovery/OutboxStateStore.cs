@@ -56,13 +56,6 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
             ct.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
-            var existing = await db.AuditOutboxOperations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == operationId, ct);
-            if (existing is not null)
-            {
-                var retained = await ReadReceiptAsync(db, existing, kind, hash, ct);
-                if (commitPermit is not null) await commitPermit.CheckCurrentAsync(ct);
-                return retained;
-            }
             await using var transaction = await db.Database.BeginTransactionAsync(
                 db.Database.IsSqlServer() ? System.Data.IsolationLevel.ReadCommitted : System.Data.IsolationLevel.Serializable, ct);
             // Serialize only retries of this operation, not a GUID index gap shared with
@@ -73,7 +66,8 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
                 var resource = $"audit:outbox:{tableHash}:{operationId:N}";
                 await db.Database.ExecuteSqlRawAsync("DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource={0}, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000; IF @result < 0 THROW 51000, 'Outbox operation lock unavailable', 1;", [resource], ct);
             }
-            existing = await db.AuditOutboxOperations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == operationId, ct);
+            // Check once under serialization so a retry observes the preceding commit.
+            var existing = await db.AuditOutboxOperations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == operationId, ct);
             if (existing is not null)
             {
                 var retained = await ReadReceiptAsync(db, existing, kind, hash, ct);

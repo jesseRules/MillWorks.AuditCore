@@ -498,11 +498,11 @@ public class TamperDetectionIntegrationTests : SqliteIntegrationFixture
         mockIntegrityRepo.SetupGet(static x => x.SupportsCrossProcessAppendLock).Returns(true);
         mockIntegrityRepo.Setup(x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
-        mockIntegrityRepo.Setup(x => x.GetWithAuditEventsAfterSequenceAsync(
+        mockIntegrityRepo.Setup(x => x.GetVerificationPageAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([integrityRecord]);
-        mockIntegrityRepo.Setup(x => x.GetWithAuditEventsAfterSequenceAsync(
+        mockIntegrityRepo.Setup(x => x.GetVerificationPageAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.Is<long>(s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);

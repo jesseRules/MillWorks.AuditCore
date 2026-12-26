@@ -148,7 +148,7 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets the next page of one chain's audit integrity records (with their audit events) whose
+    /// Gets the next page of one chain's audit integrity records (with only the event fields used for verification) whose
     /// <see cref="AuditIntegrityEntity.SequenceNumber"/> is strictly greater than
     /// <paramref name="afterSequenceNumber"/>, ordered by sequence number.
     /// <para>
@@ -164,7 +164,7 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     /// <param name="afterSequenceNumber">Exclusive lower bound on SequenceNumber.</param>
     /// <param name="take">Maximum number of records to return.</param>
     /// <param name="cancellationToken"></param>
-    Task<List<AuditIntegrityEntity>> GetWithAuditEventsAfterSequenceAsync(
+    Task<List<AuditIntegrityEntity>> GetVerificationPageAsync(
         Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,

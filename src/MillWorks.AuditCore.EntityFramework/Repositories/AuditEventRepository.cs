@@ -25,10 +25,16 @@ public sealed class AuditEventRepository(AuditDbContext context)
 
         // Aggregate the entire authorized set using database collation. Join the single
         // summary to bounded details in the same statement, never fetching JsonData.
-        var totals = query.GroupBy(_ => 1).Select(g => new
+        // EventId is unique on both sides. Count missing rows in the same aggregate
+        // so EF does not repeat the scoped event query in a correlated subquery.
+        var coverage = from e in query
+                       join i in Context.AuditIntegrity on e.EventId equals i.EventId into matches
+                       from i in matches.DefaultIfEmpty()
+                       select new { e.EventType, ProtectedId = (Guid?)i.EventId };
+        var totals = coverage.GroupBy(_ => 1).Select(g => new
         {
             Total = g.Count(),
-            Missing = g.Count(e => e.AuditIntegrity == null),
+            Missing = g.Count(e => e.ProtectedId == null),
             Users = g.Count(e => e.EventType != null && e.EventType.Contains("User")),
             Updates = g.Count(e => e.EventType != null && e.EventType.Contains("Update")),
             Security = g.Count(e => e.EventType != null && e.EventType.Contains("Security")),

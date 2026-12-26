@@ -320,7 +320,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     }
 
     /// <inheritdoc />
-    public async Task<List<AuditIntegrityEntity>> GetWithAuditEventsAfterSequenceAsync(
+    public async Task<List<AuditIntegrityEntity>> GetVerificationPageAsync(
         Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
@@ -329,7 +329,6 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         CancellationToken cancellationToken = default)
     {
         var query = DbSet.AsNoTracking()
-            .Include(static i => i.AuditEvent)
             .Where(i => i.ChainId == chainId && i.SequenceNumber > afterSequenceNumber);
 
         if (startDate.HasValue)
@@ -342,10 +341,25 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             query = query.Where(i => i.TrustedTimestamp <= endDate.Value);
         }
 
-        return await query
-            .OrderBy(static i => i.SequenceNumber)
-            .Take(take)
-            .ToListAsync(cancellationToken);
+        // Page first and preserve dangling records as findings even if the FK is absent.
+        var page = query.OrderBy(i => i.SequenceNumber).Take(take);
+        var rows = await (from i in page
+                          join e in Context.AuditEvents on i.EventId equals e.EventId into events
+                          from e in events.DefaultIfEmpty()
+                          orderby i.SequenceNumber
+                          select new
+                          {
+                              Integrity = i,
+                              Event = e == null ? null : new AuditEventEntity
+                              {
+                                  EventId = e.EventId, TenantId = e.TenantId, EventType = e.EventType,
+                                  User = e.User, UserId = e.UserId, InsertedDate = e.InsertedDate,
+                                  JsonData = e.JsonData
+                              }
+                          }).AsNoTracking().ToListAsync(cancellationToken);
+        foreach (var row in rows)
+            row.Integrity.AuditEvent = row.Event;
+        return rows.Select(row => row.Integrity).ToList();
     }
 
     /// <inheritdoc />

@@ -131,6 +131,34 @@ public sealed partial class OutboxOwnershipTests(string provider, bool rcsi)
         db.AuditOutbox.AddRange(rows); await db.SaveChangesAsync(); return rows.Select(x => x.Id).ToArray();
     }
     private Task<OutboxOperationResult> Claim(int count = 128) => _store.ClaimAsync(Guid.NewGuid(), count, TimeSpan.FromMinutes(1), default);
+    [Test]
+    public async Task ClaimChecksOneReceiptForFreshAndReplayedOperations()
+    {
+        await Seed();
+        var operation = Guid.NewGuid();
+        _commands.ReceiptReads = 0;
+        var first = await _store.ClaimAsync(operation, 1, TimeSpan.FromMinutes(1), default);
+        Assert.That(_commands.ReceiptReads, Is.EqualTo(1));
+        var replay = await _store.ClaimAsync(operation, 1, TimeSpan.FromMinutes(1), default);
+        Assert.That(_commands.ReceiptReads, Is.EqualTo(2));
+        Assert.That(replay.Claims.Single(), Is.EqualTo(first.Claims.Single()));
+    }
+
+    [Test]
+    public async Task ConcurrentSqlClaimsWithOneOperationReturnTheSameReceipt()
+    {
+        if (provider != "sql") Assert.Ignore("Requires SQL Server transaction-owned application locks.");
+        await Seed(2);
+        var operation = Guid.NewGuid();
+        var results = await Task.WhenAll(
+            _store.ClaimAsync(operation, 1, TimeSpan.FromMinutes(1), default),
+            _store.ClaimAsync(operation, 1, TimeSpan.FromMinutes(1), default));
+        Assert.That(results[0].Claims.Single(), Is.EqualTo(results[1].Claims.Single()));
+        await using var db = Db();
+        Assert.That(await db.AuditOutboxOperations.CountAsync(), Is.EqualTo(1));
+        Assert.That(await db.AuditOutbox.CountAsync(x => x.LeaseExpiresAt != null), Is.EqualTo(1));
+    }
+
     private async Task Expire(Guid id)
     {
         await using var db = Db();
@@ -492,6 +520,7 @@ public sealed partial class OutboxOwnershipTests(string provider, bool rcsi)
     private sealed class CommandCounter : DbCommandInterceptor
     {
         public int Count;
+        public int ReceiptReads;
         public bool FailReceiptVerification;
         public LockedReadGate? Gate;
         public override async ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
@@ -506,6 +535,9 @@ public sealed partial class OutboxOwnershipTests(string provider, bool rcsi)
             InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
             Count++;
+            if (command.CommandText.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) &&
+                command.CommandText.Contains("AuditOutboxOperations"))
+                ReceiptReads++;
             if (FailReceiptVerification && command.CommandText.Contains("AuditOutboxOperations") &&
                 command.CommandTimeout == 5) throw new IOException("Injected unavailable commit verifier");
             return ValueTask.FromResult(result);

@@ -136,6 +136,36 @@ public sealed class ComplianceWindowSqlServerTests
         Assert.That(over.Updates, Is.EqualTo(10001));
         Assert.That(over.TotalEvents, Is.EqualTo(10001));
 
+        // Mixed integrity coverage must count the entire window, including events beyond the detail cap.
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE TOP (1000) audit.AuditEvents SET AdditionalData = REPLICATE(CONVERT(nvarchar(max),'x'),5000)
+            WHERE TenantId IS NULL;
+            INSERT audit.AuditIntegrity(Id, CreatedAt, CreatedById, EventId, ChainId, SequenceNumber,
+                TrustedTimestamp, EventHash, Checksum, AlgorithmVersion)
+            SELECT NEWID(), SYSDATETIMEOFFSET(), NEWID(), EventId, CONVERT(uniqueidentifier,0x00000000000000000000000000000000),
+                ROW_NUMBER() OVER (ORDER BY EventId), InsertedDate, 'fixture', 'fixture', 4
+            FROM audit.AuditEvents WHERE TenantId IS NULL AND AdditionalData IS NOT NULL;
+            """);
+        before = await Snapshot();
+        var mixed = await repo.ReadComplianceAsync(ComplianceScope.Unattributed,
+            end.AddDays(-1), end, null, CancellationToken.None);
+        var mixedStats = await Snapshot();
+        Assert.That(mixed.TotalEvents, Is.EqualTo(42511));
+        Assert.That(mixed.Unprotected, Is.EqualTo(41511));
+        TestContext.Out.WriteLine($"Mixed window reads={mixedStats.Reads - before.Reads}");
+
+        var integrity = new AuditIntegrityRepository(db);
+        connection.StatisticsEnabled = true;
+        connection.ResetStatistics();
+        var page = await integrity.GetVerificationPageAsync(Guid.Empty, end.AddDays(-1), end,
+            0, 1000, CancellationToken.None);
+        TestContext.Out.WriteLine($"Page bytes={connection.RetrieveStatistics()["BytesReceived"]}");
+        connection.StatisticsEnabled = false;
+        Assert.That(page, Has.Count.EqualTo(1000));
+        Assert.That(page.All(i => i.AuditEvent?.JsonData?.Length == 256 && i.AuditEvent.EventId == i.EventId), Is.True);
+
+        Assert.That(page.All(i => i.AuditEvent!.AdditionalData is null), Is.True);
+
         // An exclusive table lock holds the actual SQL command until the caller cancels.
         await using var blocker = new SqlConnection(_connection);
         await blocker.OpenAsync();

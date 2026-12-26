@@ -33,6 +33,27 @@ public class AuditIntegrityRepositoryTests
         _context.Dispose();
     }
 
+    [Test]
+    public async Task VerificationPagePreservesMissingEventsAndExclusiveCursor()
+    {
+        var now = DateTimeOffset.UtcNow;
+        await SeedIntegrity(Guid.NewGuid(), 1, "first", null, trustedTimestamp: now);
+        var missing = Guid.NewGuid();
+        _context.AuditIntegrity.Add(new AuditIntegrityEntity
+        {
+            EventId = missing, SequenceNumber = 2, TrustedTimestamp = now,
+            EventHash = "second", PreviousEventHash = "first", Checksum = "fixture"
+        });
+        await _context.SaveChangesAsync();
+        await SeedIntegrity(Guid.NewGuid(), 3, "third", "second", trustedTimestamp: now);
+        _context.ChangeTracker.Clear();
+
+        var page = await _repository.GetVerificationPageAsync(Guid.Empty, now, now, 1, 1);
+        Assert.That(page.Single().EventId, Is.EqualTo(missing));
+        Assert.That(page.Single().AuditEvent, Is.Null);
+        Assert.That(_context.ChangeTracker.Entries(), Is.Empty);
+    }
+
     #region GetByEventIdAsync
 
     /// <summary>
