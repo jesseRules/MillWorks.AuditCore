@@ -141,9 +141,9 @@ public sealed class ComplianceWindowSqlServerTests
             UPDATE TOP (1000) audit.AuditEvents SET AdditionalData = REPLICATE(CONVERT(nvarchar(max),'x'),5000)
             WHERE TenantId IS NULL;
             INSERT audit.AuditIntegrity(Id, CreatedAt, CreatedById, EventId, ChainId, SequenceNumber,
-                TrustedTimestamp, EventHash, Checksum, AlgorithmVersion)
+                TrustedTimestamp, EventHash, Checksum, AlgorithmVersion, Parameters)
             SELECT NEWID(), SYSDATETIMEOFFSET(), NEWID(), EventId, CONVERT(uniqueidentifier,0x00000000000000000000000000000000),
-                ROW_NUMBER() OVER (ORDER BY EventId), InsertedDate, 'fixture', 'fixture', 4
+                ROW_NUMBER() OVER (ORDER BY EventId), InsertedDate, 'fixture', 'fixture', 4, REPLICATE('x',1500)
             FROM audit.AuditEvents WHERE TenantId IS NULL AND AdditionalData IS NOT NULL;
             """);
         before = await Snapshot();
@@ -161,6 +161,28 @@ public sealed class ComplianceWindowSqlServerTests
             0, 1000, CancellationToken.None);
         TestContext.Out.WriteLine($"Page bytes={connection.RetrieveStatistics()["BytesReceived"]}");
         connection.StatisticsEnabled = false;
+        // Read the plan for this owned database only. The 1,000 event seeks remain,
+        // while wide Parameters should never require fetching the integrity base rows.
+        await using (var stats = connection.CreateCommand())
+        {
+            stats.CommandText = """
+                SELECT TOP (1) q.last_logical_reads, CONVERT(nvarchar(max), p.query_plan)
+                FROM sys.dm_exec_query_stats q
+                CROSS APPLY sys.dm_exec_sql_text(q.sql_handle) t
+                CROSS APPLY sys.dm_exec_query_plan(q.plan_handle) p
+                WHERE p.dbid = DB_ID() AND t.text LIKE '%[[]AuditIntegrity] AS%LEFT JOIN%[[]AuditEvents]%'
+                  AND t.text LIKE '%afterSequenceNumber%' AND t.text NOT LIKE '%dm_exec_query_stats%'
+                ORDER BY q.last_execution_time DESC
+                """;
+            await using var reader = await stats.ExecuteReaderAsync();
+            Assert.That(await reader.ReadAsync(), Is.True);
+            var reads = reader.GetInt64(0);
+            TestContext.Out.WriteLine($"Verification reads={reads}");
+            Assert.That(reader.GetString(1), Does.Contain("IX_AuditIntegrity_Verification"));
+            // Allow headroom over ~3,200 measured reads for 1,000 in-row events.
+            Assert.That(reads, Is.InRange(1L, 5000L));
+        }
+        Assert.That(page.All(i => i.Parameters is null), Is.True);
         Assert.That(page, Has.Count.EqualTo(1000));
         Assert.That(page.All(i => i.AuditEvent?.JsonData?.Length == 256 && i.AuditEvent.EventId == i.EventId), Is.True);
 

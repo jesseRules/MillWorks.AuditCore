@@ -349,7 +349,15 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
                           orderby i.SequenceNumber
                           select new
                           {
-                              Integrity = i,
+                              Integrity = new AuditIntegrityEntity
+                              {
+                                  Id = i.Id, ChainId = i.ChainId, SequenceNumber = i.SequenceNumber,
+                                  TrustedTimestamp = i.TrustedTimestamp, EventId = i.EventId,
+                                  EventHash = i.EventHash, PreviousEventHash = i.PreviousEventHash,
+                                  Checksum = i.Checksum, AlgorithmVersion = i.AlgorithmVersion,
+                                  DigitalSignature = i.DigitalSignature, DigitalSignatureKeyId = i.DigitalSignatureKeyId,
+                                  HmacSignature = i.HmacSignature, HmacKeyId = i.HmacKeyId
+                              },
                               Event = e == null ? null : new AuditEventEntity
                               {
                                   EventId = e.EventId, TenantId = e.TenantId, EventType = e.EventType,

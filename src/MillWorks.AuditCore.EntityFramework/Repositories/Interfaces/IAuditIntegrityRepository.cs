@@ -152,7 +152,8 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     /// <see cref="AuditIntegrityEntity.SequenceNumber"/> is strictly greater than
     /// <paramref name="afterSequenceNumber"/>, ordered by sequence number.
     /// <para>
-    /// Keyset (seek) pagination over the unique <c>IX_AuditIntegrity_ChainId_SequenceNumber</c> index —
+    /// Only verification inputs and identity are populated. Creation metadata and Parameters are omitted.
+    /// Keyset (seek) pagination over the unique chain and sequence keys —
     /// unlike <see cref="GetWithAuditEventsPagedAsync"/> this stays O(rows) as the caller walks
     /// the chain, with no growing OFFSET cost and no sort. Pass <see cref="long.MinValue"/> for the
     /// first page; then pass the last returned record's sequence number to advance.

@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <!-- Default version; synchronize any project-level Version overrides for coordinated releases. -->
-        <Version>1.16.0-dev.6</Version>
+        <Version>1.16.0-dev.7</Version>
         <AssemblyVersion>1.16.0.0</AssemblyVersion>
         <FileVersion>1.16.0.0</FileVersion>
 
@@ -19,7 +19,9 @@
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageTags>audit;logging;compliance;security;tamper-detection;efcore;aspnetcore</PackageTags>
-        <PackageReleaseNotes>v1.16.0-dev.6: Read outbox receipts once under serialization, project verification event inputs with GetVerificationPageAsync and aggregate compliance coverage in one pass. No schema changes.
+        <PackageReleaseNotes>v1.16.0-dev.7: Cover ordered integrity verification reads on SQL Server. Apply CoverAuditVerificationInputs.
+
+v1.16.0-dev.6: Read outbox receipts once under serialization, project verification event inputs with GetVerificationPageAsync and aggregate compliance coverage in one pass. No schema changes.
 
 v1.16.0-dev.5: Verify authorized tenant events with no resource identity.
 v1.16.0-dev.4: Request audit events record the user authenticated later in the pipeline; new UserIdClaimType option; adds index IX_AuditEvents_Tenant_Date_EventId (migration 20261220170301).

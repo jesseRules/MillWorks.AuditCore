@@ -454,13 +454,26 @@ public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContext
         });
 
         // AuditIntegrityEntity FK: Restrict delete to preserve tamper-evidence chain
-        modelBuilder.Entity<AuditIntegrityEntity>(static entity =>
+        modelBuilder.Entity<AuditIntegrityEntity>(entity =>
         {
             // One chain per tenant plus the system chain: sequence numbers are unique per chain.
             // Filter date windows directly in sequence order before fetching full integrity rows.
             entity.HasIndex(static e => new { e.ChainId, e.SequenceNumber }, "IX_AuditIntegrity_ChainId_SequenceNumber")
                 .IsUnique()
                 .IncludeProperties(static e => e.TrustedTimestamp);
+
+            // Keep the compact index for counts and sequence checks. SQL Server can return
+            // all verification inputs in order here without a clustered lookup per link.
+            if (Database.IsSqlServer())
+            {
+                entity.HasIndex(static e => new { e.ChainId, e.SequenceNumber }, "IX_AuditIntegrity_Verification")
+                    .IsUnique()
+                    .IncludeProperties(static e => new
+                    {
+                        e.TrustedTimestamp, e.EventId, e.EventHash, e.PreviousEventHash, e.Checksum,
+                        e.AlgorithmVersion, e.DigitalSignature, e.DigitalSignatureKeyId, e.HmacSignature, e.HmacKeyId
+                    });
+            }
 
             entity.HasOne(static e => e.AuditEvent)
                 .WithOne(static e => e.AuditIntegrity)

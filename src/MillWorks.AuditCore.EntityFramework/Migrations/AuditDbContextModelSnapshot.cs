@@ -540,6 +540,11 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
 
                     b.HasIndex(new[] { "TrustedTimestamp" }, "IX_AuditIntegrity_Timestamp");
 
+                    b.HasIndex(new[] { "ChainId", "SequenceNumber" }, "IX_AuditIntegrity_Verification")
+                        .IsUnique();
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "ChainId", "SequenceNumber" }, "IX_AuditIntegrity_Verification"), new[] { "TrustedTimestamp", "EventId", "EventHash", "PreviousEventHash", "Checksum", "AlgorithmVersion", "DigitalSignature", "DigitalSignatureKeyId", "HmacSignature", "HmacKeyId" });
+
                     b.ToTable("AuditIntegrity", "audit");
                 });
 

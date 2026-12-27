@@ -54,6 +54,52 @@ public class AuditIntegrityRepositoryTests
         Assert.That(_context.ChangeTracker.Entries(), Is.Empty);
     }
 
+    [Test]
+    public async Task VerificationPageKeepsSignedInputsAndInclusiveBoundsWithinOneChain()
+    {
+        var chain = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        var start = DateTimeOffset.UtcNow;
+        var end = start.AddHours(1);
+        var links = new List<AuditIntegrityEntity>();
+        foreach (var (owner, sequence, timestamp) in new[]
+                 {
+                     (chain, 1, start.AddTicks(-1)), (chain, 2, start), (chain, 3, end),
+                     (chain, 4, end.AddTicks(1)), (Guid.NewGuid(), 2, start)
+                 })
+        {
+            var ev = new AuditEventEntity
+            {
+                TenantId = owner, UserId = user, User = "actor", EventType = "Update",
+                InsertedDate = timestamp, JsonData = "{}"
+            };
+            var link = new AuditIntegrityEntity
+            {
+                EventId = ev.EventId, AuditEvent = ev, ChainId = owner, SequenceNumber = sequence,
+                TrustedTimestamp = timestamp, AlgorithmVersion = 4, EventHash = "hash",
+                PreviousEventHash = "previous", Checksum = "checksum", HmacKeyId = "h-key",
+                HmacSignature = "hmac", DigitalSignatureKeyId = "d-key", DigitalSignature = "signature",
+                Parameters = "unused"
+            };
+            links.Add(link);
+            _context.AuditIntegrity.Add(link);
+        }
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+
+        var page = await _repository.GetVerificationPageAsync(chain, start, end, 0, 10);
+        static object Inputs(AuditIntegrityEntity i) => new
+        {
+            i.Id, i.ChainId, i.SequenceNumber, i.TrustedTimestamp, i.EventId, i.EventHash, i.PreviousEventHash,
+            i.Checksum, i.AlgorithmVersion, i.HmacKeyId, i.HmacSignature, i.DigitalSignatureKeyId, i.DigitalSignature,
+            Event = new { i.AuditEvent!.EventId, i.AuditEvent.TenantId, i.AuditEvent.UserId, i.AuditEvent.User,
+                i.AuditEvent.EventType, i.AuditEvent.InsertedDate, i.AuditEvent.JsonData }
+        };
+        Assert.That(page.Select(Inputs), Is.EqualTo(links.Skip(1).Take(2).Select(Inputs)));
+        Assert.That(page.All(i => i.Parameters is null), Is.True);
+        Assert.That(await _repository.GetVerificationPageAsync(chain, start, end, 3, 10), Is.Empty);
+    }
+
     #region GetByEventIdAsync
 
     /// <summary>
