@@ -27,6 +27,10 @@ namespace MillWorks.AuditCore.Abstractions.Models;
 /// </remarks>
 public sealed record AuditEnvelope
 {
+    /// <summary>Bound by the sink from a trusted producer. Only the queue codec persists it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public AuditExecutionContext? Execution { get; internal init; }
+
     /// <summary>
     /// Stable identity for result correlation. This is NOT the same thing as an
     /// explicit event's AuditEvent.EventId and must exist for EntityChange envelopes too.

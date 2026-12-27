@@ -27,7 +27,7 @@ internal static class QueuedEnvelopeValidator
                 throw new InvalidDataException("invalid_contract");
             Identity.AuditEnvelopeContent.Validate(envelope);
             _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
-            return envelope;
+            return ExecutionOrigin.Restore(envelope, json);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or FormatException)
         {

@@ -90,7 +90,9 @@ internal sealed class AuditBatchProcessor(
         if (rows.Count == 0)
             return [];
 
-        var envelopes = rows.Select(static r => r.Envelope).ToList();
+        // The source already owns this origin. Delivery is not another direct publication.
+        var envelopes = rows.Select(static r => r.Envelope.Execution is null
+            ? r.Envelope : r.Envelope with { Execution = null }).ToList();
         var envelopeIdToRow = rows.ToDictionary(
             static r => r.Envelope.EnvelopeId,
             static r => r);

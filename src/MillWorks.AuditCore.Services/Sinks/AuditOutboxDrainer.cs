@@ -1,3 +1,4 @@
+using MillWorks.AuditCore.Abstractions.Diagnostics;
 using System.Diagnostics;
 using MillWorks.AuditCore.Abstractions.Dto;
 using Microsoft.EntityFrameworkCore;
@@ -145,6 +146,7 @@ public sealed class AuditOutboxDrainer(
         }
         if (valid.Count != 0)
         {
+            using var activity = ExecutionOrigin.StartDrain(valid.Select(row => row.Envelope));
             var result = await sp.GetRequiredService<IAuditBatchProcessor>().ProcessBatchAsync(valid, ct);
             var expected = valid.Select(x => x.RowId).ToHashSet();
             if (result?.Outcomes is null || result.Outcomes.Any(x => x is null) || result.Outcomes.Count != expected.Count || result.Outcomes.Select(x => x.RowId).Distinct().Count() != expected.Count ||

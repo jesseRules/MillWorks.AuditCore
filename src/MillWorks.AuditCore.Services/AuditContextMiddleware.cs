@@ -233,10 +233,12 @@ public sealed class AuditContextMiddleware(
             }
         }
 
-        if (string.IsNullOrWhiteSpace(context.TraceIdentifier))
-            context.TraceIdentifier = Guid.NewGuid().ToString("N");
+        // Upstream middleware may have copied the rejected header into TraceIdentifier.
+        var fallback = context.TraceIdentifier;
+        if (string.IsNullOrWhiteSpace(fallback) || !IsSafeCorrelationId(fallback))
+            context.TraceIdentifier = fallback = Guid.NewGuid().ToString("N");
 
-        return context.TraceIdentifier;
+        return fallback;
     }
 
     private static bool IsSafeCorrelationId(string value)

@@ -22,7 +22,8 @@ namespace MillWorks.AuditCore.Services.Sinks;
 internal sealed class TransactionalOutboxSink(
     IAuditOutboxWriter outboxWriter,
     ILogger<TransactionalOutboxSink> logger,
-    IAuditEnvelopeWriteAuthorization? authorization = null)
+    IAuditEnvelopeWriteAuthorization? authorization = null,
+    IAuditExecutionContextSource? executionSource = null)
     : IAuditSink
 {
     /// <summary>
@@ -125,11 +126,11 @@ internal sealed class TransactionalOutboxSink(
             throw new InvalidOperationException("The configured outbox writer must implement IAuditIdentityAwareOutboxWriter.");
     }
 
-    private static string SerializeValidated(AuditEnvelope envelope)
+    private string SerializeValidated(AuditEnvelope envelope)
     {
         Identity.AuditEnvelopeContent.Validate(envelope);
         _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
-        var json = JsonSerializer.Serialize(envelope, _jsonOptions);
+        var json = ExecutionOrigin.Serialize(ExecutionOrigin.Bind(envelope, executionSource), _jsonOptions);
         Recovery.QueuedEnvelopeValidator.Read(json, CurrentEnvelopeVersion);
         return json;
     }

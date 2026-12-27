@@ -130,6 +130,27 @@ public class AuditContextMiddlewareEdgeCaseTests
         Assert.That(capturedUserAgent, Is.Null.Or.Empty);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Invoke_UnsafeTraceIdentifier_CannotRestoreRejectedInput(bool copiedHeader)
+    {
+        string unsafeValue = copiedHeader ? new string('a', 129) : "bad\ntrace";
+        if (copiedHeader) _httpContext.Request.Headers["X-Correlation-Id"] = unsafeValue;
+        _httpContext.TraceIdentifier = unsafeValue;
+        _httpContext.Request.Path = "/api/test";
+        _httpContext.Request.Method = "GET";
+        string? captured = null;
+
+        await _middleware.InvokeAsync(_httpContext, _ =>
+        {
+            captured = _auditContext.CorrelationId;
+            return Task.CompletedTask;
+        });
+
+        Assert.That(Guid.TryParseExact(captured, "N", out _), Is.True);
+        Assert.That(_httpContext.TraceIdentifier, Is.EqualTo(captured));
+    }
+
     [Test]
     public async Task Invoke_EmptyTraceIdentifier_GeneratesNonEmptyCorrelationId()
     {

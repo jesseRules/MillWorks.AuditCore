@@ -17,7 +17,8 @@ internal sealed class ImmediateSink(
     IAuditEntityBatchWriter entityBatchWriter,
     IAuditEventBatchWriter eventBatchWriter,
     ILogger<ImmediateSink> logger,
-    IAuditEnvelopeWriteAuthorization? authorization = null) : IAuditSink
+    IAuditEnvelopeWriteAuthorization? authorization = null,
+    IAuditExecutionContextSource? executionSource = null) : IAuditSink
 {
     /// <inheritdoc />
     public async Task PublishAsync(
@@ -48,6 +49,7 @@ internal sealed class ImmediateSink(
             if (envelope is null)
                 throw new ArgumentException($"Batch entry at index {index} must not be null.", nameof(envelopes));
 
+            envelope = ExecutionOrigin.Bind(envelope, executionSource);
             switch (envelope.Kind)
             {
                 case AuditEnvelopeKind.EntityChange:
