@@ -380,7 +380,8 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         }
     }
 
-    private async Task Outbox(bool raw, IReadOnlyList<AuditEnvelope> envelopes, bool rollback = false)
+    private async Task Outbox(bool raw, IReadOnlyList<AuditEnvelope> envelopes, bool rollback = false,
+        IAuditExecutionContextSource? source = null)
     {
         // Mapped acceptance precedes SaveChanges. A uniqueness/deadlock race aborts that
         // consumer attempt; retry the WHOLE transaction, never acknowledge a failed save.
@@ -392,7 +393,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
                 await using var transaction = await consumer.Database.BeginTransactionAsync();
                 var accessor = new ConsumerDbContextAccessor();
                 var writer = new AuditOutboxWriter(accessor, Microsoft.Extensions.Options.Options.Create(new EntityFrameworkOptions()), NullLogger<AuditOutboxWriter>.Instance);
-                var sink = new TransactionalOutboxSink(writer, NullLogger<TransactionalOutboxSink>.Instance, TestAuditWriteAuthorization.Instance);
+                var sink = new TransactionalOutboxSink(writer, NullLogger<TransactionalOutboxSink>.Instance, TestAuditWriteAuthorization.Instance, source);
                 using (accessor.SetCurrent(consumer)) await sink.PublishBatchAsync(envelopes);
                 if (!raw) await consumer.SaveChangesAsync();
                 if (rollback) await transaction.RollbackAsync(); else await transaction.CommitAsync();
