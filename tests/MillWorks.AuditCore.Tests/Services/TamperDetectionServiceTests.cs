@@ -623,14 +623,14 @@ public class TamperDetectionServiceTests
             .ReturnsAsync(true);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationWindowAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(0);
+            .ReturnsAsync((0, 0L));
 
         _mockAuditIntegrityRepository
             .Setup(static x =>
                 x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                    It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                    It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
         // Act
@@ -661,14 +661,14 @@ public class TamperDetectionServiceTests
             .ReturnsAsync(false);
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationWindowAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(0);
+            .ReturnsAsync((0, 0L));
 
         _mockAuditIntegrityRepository
             .Setup(static x =>
                 x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                    It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                    It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
         // Act
@@ -717,19 +717,19 @@ public class TamperDetectionServiceTests
         };
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationWindowAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(integrityRecords.Count);
+            .ReturnsAsync((integrityRecords.Count, integrityRecords[0].SequenceNumber));
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                -1L, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
 
         // Return empty for subsequent pages
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                It.Is<long>(static s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                It.Is<long?>(static s => s > -1L), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
         // Mock VerifyIntegrityAsync calls
@@ -994,18 +994,18 @@ public class TamperDetectionServiceTests
         };
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationWindowAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(integrityRecords.Count);
+            .ReturnsAsync((integrityRecords.Count, integrityRecords[0].SequenceNumber));
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                -1L, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                It.Is<long>(static s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                It.Is<long?>(static s => s > -1L), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
         // Act
@@ -1060,18 +1060,18 @@ public class TamperDetectionServiceTests
         };
 
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetCountAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            .Setup(static x => x.GetVerificationWindowAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(integrityRecords.Count);
+            .ReturnsAsync((integrityRecords.Count, integrityRecords[0].SequenceNumber));
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                long.MinValue, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                -1L, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                It.Is<long>(static s => s > long.MinValue), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                It.Is<long?>(static s => s > -1L), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<AuditIntegrityEntity>());
 
         // Mock individual VerifyIntegrityAsync lookups - hashes won't match, so returns false

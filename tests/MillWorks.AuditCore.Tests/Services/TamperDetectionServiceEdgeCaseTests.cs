@@ -161,19 +161,19 @@ public class TamperDetectionServiceEdgeCaseTests
 
         // VerifyChainIntegrityAsync (called by DetectTamperingAsync) walks the chain via keyset paging
         _mockAuditIntegrityRepository
-            .Setup(static x => x.GetCountAsync(
+            .Setup(static x => x.GetVerificationWindowAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(integrityRecords.Count);
+            .ReturnsAsync((integrityRecords.Count, integrityRecords[0].SequenceNumber));
 
         _mockAuditIntegrityRepository
             .Setup(static x => x.GetVerificationPageAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<DateTimeOffset?>(),
                 It.IsAny<DateTimeOffset?>(),
-                long.MinValue,
+                -1L,
                 It.IsAny<int>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(integrityRecords);
@@ -192,6 +192,36 @@ public class TamperDetectionServiceEdgeCaseTests
         Assert.That(chainBrokenAlerts + integrityViolationAlerts, Is.GreaterThanOrEqualTo(2));
     }
 
+    [TestCase(980000L, 979999L)]
+    [TestCase(long.MinValue, null)]
+    public async Task VerificationStartsAtWindowMinimumAndAdvancesPastFullPage(long first, long? expectedCursor)
+    {
+        var tenant = Guid.NewGuid();
+        var start = DateTimeOffset.UtcNow.AddDays(-1);
+        var end = start.AddHours(1);
+        var links = Enumerable.Range(0, 1001).Select(i => new AuditIntegrityEntity
+        {
+            EventId = Guid.NewGuid(), ChainId = tenant, SequenceNumber = first + i,
+            TrustedTimestamp = start, EventHash = $"h{i}", PreviousEventHash = i == 0 ? null : $"h{i - 1}"
+        }).ToList();
+        _mockAuditIntegrityRepository.Setup(x => x.GetVerificationWindowAsync(tenant, start, end, CancellationToken.None))
+            .ReturnsAsync((links.Count, first));
+        _mockAuditIntegrityRepository.Setup(x => x.GetVerificationPageAsync(
+                tenant, start, end, expectedCursor, 1000, CancellationToken.None))
+            .ReturnsAsync(links.Take(1000).ToList());
+        _mockAuditIntegrityRepository.Setup(x => x.GetVerificationPageAsync(
+                tenant, start, end, first + 999, 1000, CancellationToken.None))
+            .ReturnsAsync([links[^1]]);
+
+        var result = await _tamperDetectionService.VerifyChainIntegrityAsync(AuditChainScope.ForTenant(tenant), start, end);
+
+        Assert.That(result.TotalEvents, Is.EqualTo(links.Count));
+        Assert.That(result.EventsChecked, Is.EqualTo(links.Count));
+        Assert.That(result.ChainBroken, Is.False);
+        // Every dangling link is still checked, including both sides of the page boundary.
+        Assert.That(result.TamperedEvents.Select(e => e.EventId), Is.EqualTo(links.Select(i => i.EventId)));
+    }
+
     /// <summary>
     /// VerifyChainIntegrityAsync over an empty date range (no records in the repository)
     /// should return a valid result with TotalEvents equal to 0.
@@ -204,18 +234,8 @@ public class TamperDetectionServiceEdgeCaseTests
         var endDate = DateTimeOffset.UtcNow;
 
         _mockAuditIntegrityRepository
-            .Setup(x => x.GetCountAsync(It.IsAny<Guid>(), startDate, endDate, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(0);
-
-        _mockAuditIntegrityRepository
-            .Setup(x => x.GetVerificationPageAsync(
-                It.IsAny<Guid>(),
-                startDate,
-                endDate,
-                long.MinValue,
-                It.IsAny<int>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<AuditIntegrityEntity>());
+            .Setup(x => x.GetVerificationWindowAsync(It.IsAny<Guid>(), startDate, endDate, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((0, 0L));
 
         // Act
         var result = await _tamperDetectionService.VerifyChainIntegrityAsync(AuditChainScope.System, startDate, endDate);
@@ -223,6 +243,9 @@ public class TamperDetectionServiceEdgeCaseTests
         // Assert
         Assert.That(result, Is.Not.Null);
         Assert.That(result.IsValid, Is.True);
+        _mockAuditIntegrityRepository.Verify(x => x.GetVerificationPageAsync(
+            It.IsAny<Guid>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
+            It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.That(result.TotalEvents, Is.EqualTo(0));
         Assert.That(result.ChainBroken, Is.False);
     }

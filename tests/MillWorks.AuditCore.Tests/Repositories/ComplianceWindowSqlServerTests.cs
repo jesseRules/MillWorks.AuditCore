@@ -143,7 +143,7 @@ public sealed class ComplianceWindowSqlServerTests
             INSERT audit.AuditIntegrity(Id, CreatedAt, CreatedById, EventId, ChainId, SequenceNumber,
                 TrustedTimestamp, EventHash, Checksum, AlgorithmVersion, Parameters)
             SELECT NEWID(), SYSDATETIMEOFFSET(), NEWID(), EventId, CONVERT(uniqueidentifier,0x00000000000000000000000000000000),
-                ROW_NUMBER() OVER (ORDER BY EventId), InsertedDate, 'fixture', 'fixture', 4, REPLICATE('x',1500)
+                40000 + ROW_NUMBER() OVER (ORDER BY EventId), InsertedDate, 'fixture', 'fixture', 4, REPLICATE('x',1500)
             FROM audit.AuditEvents WHERE TenantId IS NULL AND AdditionalData IS NOT NULL;
             """);
         before = await Snapshot();
@@ -155,10 +155,22 @@ public sealed class ComplianceWindowSqlServerTests
         TestContext.Out.WriteLine($"Mixed window reads={mixedStats.Reads - before.Reads}");
 
         var integrity = new AuditIntegrityRepository(db);
+        // Prepend expired links after measuring compliance so its fixture stays unchanged.
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT audit.AuditIntegrity(Id, CreatedAt, CreatedById, EventId, ChainId, SequenceNumber,
+                TrustedTimestamp, EventHash, PreviousEventHash, Checksum, AlgorithmVersion)
+            SELECT TOP (40000) NEWID(), SYSDATETIMEOFFSET(), NEWID(), EventId,
+                CONVERT(uniqueidentifier,0x00000000000000000000000000000000),
+                ROW_NUMBER() OVER (ORDER BY EventId), DATEADD(day,-7,InsertedDate),
+                REPLICATE('a',44), REPLICATE('b',44), REPLICATE('c',44), 4
+            FROM audit.AuditEvents WHERE TenantId IS NULL AND AdditionalData IS NULL ORDER BY EventId;
+            """);
+        var window = await integrity.GetVerificationWindowAsync(Guid.Empty, end.AddDays(-1), end);
+        Assert.That(window, Is.EqualTo((1000, 40001L)));
         connection.StatisticsEnabled = true;
         connection.ResetStatistics();
         var page = await integrity.GetVerificationPageAsync(Guid.Empty, end.AddDays(-1), end,
-            0, 1000, CancellationToken.None);
+            window.FirstSequence - 1, 1000, CancellationToken.None);
         TestContext.Out.WriteLine($"Page bytes={connection.RetrieveStatistics()["BytesReceived"]}");
         connection.StatisticsEnabled = false;
         // Read the plan for this owned database only. The 1,000 event seeks remain,

@@ -324,22 +324,13 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
         Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
-        long afterSequenceNumber,
+        long? afterSequenceNumber,
         int take,
         CancellationToken cancellationToken = default)
     {
-        var query = DbSet.AsNoTracking()
-            .Where(i => i.ChainId == chainId && i.SequenceNumber > afterSequenceNumber);
-
-        if (startDate.HasValue)
-        {
-            query = query.Where(i => i.TrustedTimestamp >= startDate.Value);
-        }
-
-        if (endDate.HasValue)
-        {
-            query = query.Where(i => i.TrustedTimestamp <= endDate.Value);
-        }
+        var query = VerificationWindow(chainId, startDate, endDate);
+        if (afterSequenceNumber.HasValue)
+            query = query.Where(i => i.SequenceNumber > afterSequenceNumber.Value);
 
         // Page first and preserve dangling records as findings even if the FK is absent.
         var page = query.OrderBy(i => i.SequenceNumber).Take(take);
@@ -371,11 +362,23 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
     }
 
     /// <inheritdoc />
-    public async Task<int> GetCountAsync(
+    public async Task<(int Count, long FirstSequence)> GetVerificationWindowAsync(
         Guid chainId,
         DateTimeOffset? startDate = null,
         DateTimeOffset? endDate = null,
         CancellationToken cancellationToken = default)
+    {
+        // The compact chain index covers both aggregates. Timestamps need not follow
+        // sequence order, so the earliest timestamp is not a safe starting cursor.
+        var window = await VerificationWindow(chainId, startDate, endDate)
+            .GroupBy(i => i.ChainId)
+            .Select(g => new { Count = g.Count(), FirstSequence = g.Min(i => i.SequenceNumber) })
+            .SingleOrDefaultAsync(cancellationToken);
+        return window is null ? default : (window.Count, window.FirstSequence);
+    }
+
+    private IQueryable<AuditIntegrityEntity> VerificationWindow(
+        Guid chainId, DateTimeOffset? startDate, DateTimeOffset? endDate)
     {
         var query = DbSet.AsNoTracking().Where(i => i.ChainId == chainId);
 
@@ -389,7 +392,7 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             query = query.Where(i => i.TrustedTimestamp <= endDate.Value);
         }
 
-        return await query.CountAsync(cancellationToken);
+        return query;
     }
 
     /// <inheritdoc />

@@ -718,14 +718,19 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
             VerificationTime = _timeProvider.GetUtcNow()
         };
 
-        result.TotalEvents =
-            await _auditIntegrityRepository.GetCountAsync(chainId, startDate, endDate, cancellationToken);
-        string? previousHash = null;
+        var window = await _auditIntegrityRepository.GetVerificationWindowAsync(
+            chainId, startDate, endDate, cancellationToken);
+        result.TotalEvents = window.Count;
+        if (window.Count == 0)
+        {
+            result.IsValid = true;
+            return result;
+        }
 
-        // Keyset (seek) pagination over the unique (ChainId, SequenceNumber) index. OFFSET paging re-sorted the
-        // whole window and grew more expensive with each page (quadratic over a high-volume window);
-        // seeking past the last sequence number keeps each page a bounded index range read.
-        long afterSequence = long.MinValue;
+        // Start immediately before the first matching link in this append-only chain.
+        // The page still checks both timestamps and chain membership on every read.
+        long? afterSequence = window.FirstSequence == long.MinValue ? null : window.FirstSequence - 1;
+        string? previousHash = null;
 
         while (true)
         {

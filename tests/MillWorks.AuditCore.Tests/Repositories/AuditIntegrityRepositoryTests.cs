@@ -100,6 +100,28 @@ public class AuditIntegrityRepositoryTests
         Assert.That(await _repository.GetVerificationPageAsync(chain, start, end, 3, 10), Is.Empty);
     }
 
+    [Test]
+    public async Task VerificationWindowUsesLowestMatchingSequenceEvenWhenTimestampsRegress()
+    {
+        var start = DateTimeOffset.UtcNow;
+        var end = start.AddHours(1);
+        await SeedIntegrity(Guid.NewGuid(), 1, "old", null, trustedTimestamp: start.AddTicks(-1));
+        await SeedIntegrity(Guid.NewGuid(), 90001, "first", "old", trustedTimestamp: end);
+        await SeedIntegrity(Guid.NewGuid(), 90002, "later", "first", trustedTimestamp: end.AddTicks(1));
+        await SeedIntegrity(Guid.NewGuid(), 90003, "last", "later", trustedTimestamp: start);
+
+        var window = await _repository.GetVerificationWindowAsync(Guid.Empty, start, end);
+        Assert.That(window, Is.EqualTo((2, 90001L)));
+        var first = await _repository.GetVerificationPageAsync(Guid.Empty, start, end, window.FirstSequence - 1, 1);
+        var second = await _repository.GetVerificationPageAsync(Guid.Empty, start, end, first.Single().SequenceNumber, 1);
+        Assert.That(first.Single().SequenceNumber, Is.EqualTo(90001));
+        Assert.That(second.Single().SequenceNumber, Is.EqualTo(90003));
+        Assert.That((await _repository.GetVerificationWindowAsync(Guid.NewGuid(), start, end)).Count, Is.Zero);
+        Assert.That(await _repository.GetVerificationWindowAsync(Guid.Empty, start), Is.EqualTo((3, 90001L)));
+        Assert.That(await _repository.GetVerificationWindowAsync(Guid.Empty, null, end), Is.EqualTo((3, 1L)));
+        Assert.That(await _repository.GetVerificationWindowAsync(Guid.Empty), Is.EqualTo((4, 1L)));
+    }
+
     #region GetByEventIdAsync
 
     /// <summary>

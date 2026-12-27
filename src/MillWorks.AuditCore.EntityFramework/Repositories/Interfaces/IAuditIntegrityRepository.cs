@@ -155,28 +155,29 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     /// Only verification inputs and identity are populated. Creation metadata and Parameters are omitted.
     /// Keyset (seek) pagination over the unique chain and sequence keys —
     /// unlike <see cref="GetWithAuditEventsPagedAsync"/> this stays O(rows) as the caller walks
-    /// the chain, with no growing OFFSET cost and no sort. Pass <see cref="long.MinValue"/> for the
-    /// first page; then pass the last returned record's sequence number to advance.
+    /// the chain, with no growing OFFSET cost and no sort. Start just before the window minimum
+    /// and then pass the last returned sequence number to advance.
     /// </para>
     /// </summary>
     /// <param name="chainId">The chain to read.</param>
     /// <param name="startDate">Optional start date filter on TrustedTimestamp.</param>
     /// <param name="endDate">Optional end date filter on TrustedTimestamp.</param>
-    /// <param name="afterSequenceNumber">Exclusive lower bound on SequenceNumber.</param>
+    /// <param name="afterSequenceNumber">Exclusive lower bound on SequenceNumber, or null for no lower bound.</param>
     /// <param name="take">Maximum number of records to return.</param>
     /// <param name="cancellationToken"></param>
     Task<List<AuditIntegrityEntity>> GetVerificationPageAsync(
         Guid chainId,
         DateTimeOffset? startDate,
         DateTimeOffset? endDate,
-        long afterSequenceNumber,
+        long? afterSequenceNumber,
         int take,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets the count of one chain's audit integrity records within an optional date range.
+    /// Returns the count and minimum sequence in one chain's inclusive timestamp window.
+    /// FirstSequence is meaningful only when Count is positive.
     /// </summary>
-    Task<int> GetCountAsync(
+    Task<(int Count, long FirstSequence)> GetVerificationWindowAsync(
         Guid chainId,
         DateTimeOffset? startDate = null,
         DateTimeOffset? endDate = null,
