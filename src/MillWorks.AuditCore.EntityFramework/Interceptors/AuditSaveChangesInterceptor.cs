@@ -108,6 +108,7 @@ public sealed class AuditSaveChangesInterceptor : SaveChangesInterceptor
         typeof(AuditSecurityEventEntity),
         typeof(AuditOutboxEntity),
         typeof(AuditEnvelopeIdentity),
+        typeof(AuditExecutionLinkEntity),
         typeof(AuditIntegrityWorkItemEntity)
     ];
 

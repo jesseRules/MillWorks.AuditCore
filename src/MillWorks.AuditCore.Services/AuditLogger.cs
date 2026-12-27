@@ -148,6 +148,7 @@ public partial class AuditLogger(
                 var owned = entry.Entity switch
                 {
                     AuditEventEntity e => e.EventId == auditEvent.EventId,
+                    AuditExecutionLinkEntity e => e.Channel == "event" && e.LogicalId == auditEvent.EventId,
                     AuditEnvelopeIdentity e => e.Channel == "event" && e.LogicalId == auditEvent.EventId,
                     AuditIntegrityWorkItemEntity e => e.EventId == auditEvent.EventId,
                     _ => false

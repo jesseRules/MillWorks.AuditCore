@@ -73,7 +73,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
     {
         _gate = null;
         await using var db = Context();
-        await db.Database.ExecuteSqlRawAsync("DELETE FROM [audit].[AuditEnvelopeIdentities]; DELETE FROM [audit].[AuditOutbox]; DELETE FROM [audit].[AuditEvents]; DELETE FROM [audit].[AuditLogSubjectLinks]; DELETE FROM [audit].[AuditLogs];");
+        await db.Database.ExecuteSqlRawAsync("DELETE FROM [audit].[AuditExecutionLinks]; DELETE FROM [audit].[AuditEnvelopeIdentities]; DELETE FROM [audit].[AuditOutbox]; DELETE FROM [audit].[AuditEvents]; DELETE FROM [audit].[AuditLogSubjectLinks]; DELETE FROM [audit].[AuditLogs];");
     }
 
     [OneTimeTearDown]
@@ -404,7 +404,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         }
     }
 
-    private async Task Immediate(AuditEnvelope envelope)
+    private async Task Immediate(AuditEnvelope envelope, IAuditExecutionContextSource? source = null)
     {
         await using var db = Context();
         await using var provider = new ServiceCollection().AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection)).BuildServiceProvider();
@@ -412,7 +412,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
             Mock.Of<IAuditContext>(), new PassThroughAuditFieldRedactor(),
             securityOptions: Microsoft.Extensions.Options.Options.Create(new SecurityOptions { EnableTamperDetection = false }));
         var sink = new ImmediateSink(new AuditEntityBatchWriter(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AuditEntityBatchWriter>.Instance),
-            new AuditEventBatchWriter(logger, NullLogger<AuditEventBatchWriter>.Instance), NullLogger<ImmediateSink>.Instance, TestAuditWriteAuthorization.Instance);
+            new AuditEventBatchWriter(logger, NullLogger<AuditEventBatchWriter>.Instance), NullLogger<ImmediateSink>.Instance, TestAuditWriteAuthorization.Instance, source);
         await sink.PublishAsync(envelope);
     }
 

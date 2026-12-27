@@ -82,6 +82,8 @@ internal static class AuditIdentityLedger
         // Validate the full input before attaching any receipt, including tracked/same-batch collisions.
         if (conflicts.Count > 0) throw new AuditIdentityConflictException(conflicts.ToArray());
         if (unverified.Count > 0) throw new AuditIdentityConflictException(unverified.ToArray(), unverified: true);
+        if (envelopes.Any(e => e.Execution != null))
+            await ExecutionLinkStaging.StageAsync(db, channel, envelopes, staged, ct);
         set.AddRange(staged);
         return durableReceiptIds;
     }
@@ -104,5 +106,7 @@ internal static class AuditIdentityLedger
         if (receipt.Kind != envelope.Kind || receipt.TenantId != envelope.GovernanceIdentity?.TenantId ||
             receipt.Fingerprint != AuditEnvelopeContent.Fingerprint(envelope))
             throw new AuditIdentityConflictException([id]);
+        if (envelope.Execution != null)
+            await ExecutionLinkStaging.StageAsync(db, channel, [envelope], [], ct);
     }
 }

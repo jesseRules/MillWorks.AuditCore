@@ -90,7 +90,8 @@ internal sealed partial class AuditOutboxWriter(
                 throw new ArgumentException("Outbox idempotency key must match logical envelope identity.", nameof(rows));
         // Same-key content must agree before any source row or receipt can be staged.
         foreach (var group in envelopes.GroupBy(Identity.AuditIdentityLedger.LogicalId))
-            if (group.Select(Identity.AuditEnvelopeContent.Fingerprint).Distinct(StringComparer.Ordinal).Count() > 1)
+            if (group.Select(Identity.AuditEnvelopeContent.Fingerprint).Distinct(StringComparer.Ordinal).Count() > 1 ||
+                group.Select(e => e.Execution).Distinct().Count() > 1)
                 throw new Identity.AuditIdentityConflictException([group.Key]);
         var consumerCtx = accessor.Current;
 

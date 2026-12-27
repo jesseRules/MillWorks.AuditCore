@@ -44,9 +44,12 @@ internal sealed partial class AuditOutboxWriter
         command.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
         command.CommandTimeout = db.Database.GetCommandTimeout() ?? 30;
         var values = new List<string>();
+        List<EntityFramework.Entities.AuditExecutionLinkEntity>? origins = null;
         foreach (var (json, version, id) in rows.OrderBy(r => r.idempotencyKey))
         {
             var envelope = Recovery.QueuedEnvelopeValidator.Read(json, version);
+            if (envelope.Execution != null)
+                (origins ??= []).Add(ExecutionLinkStaging.Create("outbox", envelope, default));
             object?[] fields = [Guid.NewGuid(), json, version, id, (int)envelope.Kind,
                 envelope.GovernanceIdentity?.TenantId, AuditEnvelopeContent.Version, AuditEnvelopeContent.Fingerprint(envelope)];
             var names = new List<string>();
@@ -61,6 +64,18 @@ internal sealed partial class AuditOutboxWriter
             }
             values.Add("(" + string.Join(",", names) + ")");
         }
+        // Pass only validated typed metadata. No extra round trip or reference to the
+        // optional table on the unbound path. OUTPUT restricts staging to new receipts.
+        if (origins != null)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "@origins";
+            parameter.DbType = System.Data.DbType.String;
+            parameter.Size = -1;
+            parameter.Value = System.Text.Json.JsonSerializer.Serialize(origins);
+            command.Parameters.Add(parameter);
+        }
+
         command.CommandText = $"""
             SET NOCOUNT ON;
             DECLARE @input TABLE (RowId uniqueidentifier, Json nvarchar(max), Version int,
@@ -83,16 +98,19 @@ internal sealed partial class AuditOutboxWriter
             JOIN [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK) ON o.IdempotencyKey = i.LogicalId
             WHERE NOT EXISTS (SELECT 1 FROM [{_schema}].[AuditEnvelopeIdentities] r WITH (UPDLOCK,HOLDLOCK)
                 WHERE r.Channel = N'outbox' AND r.LogicalId = i.LogicalId);
+            {(origins == null ? "" : ValidateOriginsSql())}
             IF EXISTS (SELECT 1 FROM @bad)
                 SELECT Status, LogicalId, 0 AS Inserted FROM @bad;
             ELSE
             BEGIN
                 INSERT INTO [{_schema}].[AuditEnvelopeIdentities]
                     (Channel, LogicalId, Kind, TenantId, ContentVersion, Fingerprint, AcceptedAt)
+                {(origins == null ? "" : "OUTPUT inserted.LogicalId, inserted.AcceptedAt INTO @fresh")}
                 SELECT N'outbox', i.LogicalId, i.Kind, i.TenantId, i.ContentVersion, i.Fingerprint, SYSDATETIMEOFFSET()
                 FROM @input i WHERE NOT EXISTS (
                     SELECT 1 FROM [{_schema}].[AuditEnvelopeIdentities] r WITH (UPDLOCK,HOLDLOCK)
                     WHERE r.Channel = N'outbox' AND r.LogicalId = i.LogicalId);
+                {(origins == null ? "" : InsertOriginsSql())}
                 INSERT INTO [{_schema}].[AuditOutbox]
                     (Id, EnvelopeJson, EnvelopeVersion, Status, CreatedAt, AttemptCount, IdempotencyKey)
                 SELECT RowId, Json, Version, 0, SYSDATETIMEOFFSET(), 0, LogicalId FROM @input i
@@ -116,4 +134,33 @@ internal sealed partial class AuditOutboxWriter
         if (unverified.Count > 0) throw new AuditIdentityConflictException(unverified, unverified: true);
         return inserted;
     }
+
+    private string ValidateOriginsSql() => $"""
+        DECLARE @fresh TABLE (LogicalId uniqueidentifier PRIMARY KEY, AcceptedAt datetimeoffset);
+        DECLARE @links TABLE (LogicalId uniqueidentifier PRIMARY KEY, EnvelopeId uniqueidentifier,
+            EventId uniqueidentifier, ExecutionId uniqueidentifier, AttemptId uniqueidentifier,
+            OperationKey nvarchar(128), TraceId nvarchar(32), ServerSpanId nvarchar(16), TraceFlags tinyint);
+        INSERT @links SELECT * FROM OPENJSON(@origins) WITH (
+            LogicalId uniqueidentifier, EnvelopeId uniqueidentifier, EventId uniqueidentifier,
+            ExecutionId uniqueidentifier, AttemptId uniqueidentifier, OperationKey nvarchar(128),
+            TraceId nvarchar(32), ServerSpanId nvarchar(16), TraceFlags tinyint);
+        INSERT @bad SELECT 1, l.LogicalId FROM @links l
+        JOIN @input i ON i.LogicalId = l.LogicalId
+        JOIN [{_schema}].[AuditExecutionLinks] s ON s.Channel = N'outbox' AND s.LogicalId = l.LogicalId
+        WHERE s.TenantId <> i.TenantId OR s.ExecutionId <> l.ExecutionId OR s.AttemptId <> l.AttemptId
+           OR s.OperationKey COLLATE Latin1_General_100_BIN2 <> l.OperationKey COLLATE Latin1_General_100_BIN2
+           OR ISNULL(s.TraceId,N'') <> ISNULL(l.TraceId,N'')
+           OR ISNULL(s.ServerSpanId,N'') <> ISNULL(l.ServerSpanId,N'')
+           OR ISNULL(s.TraceFlags,255) <> ISNULL(l.TraceFlags,255);
+        """;
+
+    private string InsertOriginsSql() => $"""
+        INSERT [{_schema}].[AuditExecutionLinks]
+            (Channel, LogicalId, TenantId, EnvelopeId, EventId, ExecutionId, AttemptId,
+             OperationKey, TraceId, ServerSpanId, TraceFlags, AcceptedAt)
+        SELECT N'outbox', f.LogicalId, i.TenantId, l.EnvelopeId, l.EventId, l.ExecutionId,
+               l.AttemptId, l.OperationKey, l.TraceId, l.ServerSpanId, l.TraceFlags, f.AcceptedAt
+        FROM @fresh f JOIN @links l ON l.LogicalId = f.LogicalId
+        JOIN @input i ON i.LogicalId = f.LogicalId;
+        """;
 }

@@ -9,6 +9,14 @@ public partial class AuditDbContext
 {
     private void ConfigureOutboxRecovery(ModelBuilder modelBuilder, bool isSqlite)
     {
+        modelBuilder.Entity<AuditExecutionLinkEntity>(e =>
+        {
+            e.ToTable("AuditExecutionLinks", _schema);
+            e.HasKey(x => new { x.Channel, x.LogicalId });
+            e.HasIndex(x => new { x.TenantId, x.ExecutionId });
+            e.HasIndex(x => new { x.TenantId, x.TraceId, x.ServerSpanId })
+                .HasFilter("[TraceId] IS NOT NULL AND [ServerSpanId] IS NOT NULL");
+        });
         modelBuilder.Entity<AuditEnvelopeIdentity>(e =>
         {
             e.ToTable("AuditEnvelopeIdentities", _schema);
@@ -44,7 +52,7 @@ public partial class AuditDbContext
             static x => DateTimeOffset.Parse(x, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal));
         foreach (var type in new[]
                  {
-                     typeof(AuditEnvelopeIdentity), typeof(AuditOutboxEntity), typeof(AuditOutboxOperation),
+                     typeof(AuditExecutionLinkEntity), typeof(AuditEnvelopeIdentity), typeof(AuditOutboxEntity), typeof(AuditOutboxOperation),
                      typeof(AuditOutboxFailureHandoff), typeof(AuditOutboxResolution)
                  })
         foreach (var property in modelBuilder.Entity(type).Metadata.GetProperties())

@@ -452,6 +452,59 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
                     b.ToTable("AuditEvents", "audit");
                 });
 
+            modelBuilder.Entity("MillWorks.AuditCore.EntityFramework.Entities.AuditExecutionLinkEntity", b =>
+                {
+                    b.Property<string>("Channel")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid>("LogicalId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("AcceptedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("EnvelopeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ExecutionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("OperationKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("ServerSpanId")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte?>("TraceFlags")
+                        .HasColumnType("tinyint");
+
+                    b.Property<string>("TraceId")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.HasKey("Channel", "LogicalId");
+
+                    b.HasIndex("TenantId", "ExecutionId");
+
+                    b.HasIndex("TenantId", "TraceId", "ServerSpanId")
+                        .HasFilter("[TraceId] IS NOT NULL AND [ServerSpanId] IS NOT NULL");
+
+                    b.ToTable("AuditExecutionLinks", "audit");
+                });
+
             modelBuilder.Entity("MillWorks.AuditCore.EntityFramework.Entities.AuditIntegrityEntity", b =>
                 {
                     b.Property<Guid>("Id")

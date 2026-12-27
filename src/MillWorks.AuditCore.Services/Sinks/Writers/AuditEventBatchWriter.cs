@@ -29,7 +29,7 @@ internal sealed class AuditEventBatchWriter(
             var candidate = group[0];
             pending.Add(id, candidate);
             foreach (var reference in group.Skip(1))
-                if (fingerprints[reference.EnvelopeId] != fingerprints[candidate.EnvelopeId])
+                if (fingerprints[reference.EnvelopeId] != fingerprints[candidate.EnvelopeId] || reference.Execution != candidate.Execution)
                     outcomes.Add(reference.EnvelopeId, WriteOutcome.Conflict(reference.EnvelopeId,
                         new Identity.AuditIdentityConflictException([id])));
         }
