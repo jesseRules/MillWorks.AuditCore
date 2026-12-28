@@ -120,6 +120,10 @@ public sealed class AuditArchiveSqlServerTests
 
         await using var writer = new AuditDbContext(options);
         await writer.Database.EnsureCreatedAsync();
+        var previewer = Archive(writer);
+        var empty = await previewer.PreviewAsync(DateTimeOffset.MinValue);
+        Assert.That(empty.EventCount, Is.Zero);
+        Assert.That(empty.CanAttempt, Is.False);
         var first = await Append(cutoff.AddDays(-1));
         await Append(cutoff);
         await Verify(2);
@@ -149,6 +153,46 @@ public sealed class AuditArchiveSqlServerTests
         {
             await container.DeleteAsync();
         }
+    }
+
+    [Test]
+    public async Task PreviewUsesStrictCutoffAndReportsDependenciesWithoutWrites()
+    {
+        await using var db = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
+            .UseSqlServer(_connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var cutoff = new DateTimeOffset(2001, 1, 2, 0, 0, 0, TimeSpan.Zero);
+        var tenant = Guid.NewGuid();
+        var old = new AuditEventEntity { TenantId = tenant, InsertedDate = cutoff.AddDays(-1) };
+        var tail = new AuditEventEntity { TenantId = tenant, InsertedDate = cutoff };
+        db.AddRange(old, tail, new AuditIntegrityEntity
+        {
+            EventId = old.EventId, ChainId = tenant, SequenceNumber = 1, EventHash = "one", TrustedTimestamp = cutoff
+        }, new AuditIntegrityEntity
+        {
+            EventId = tail.EventId, ChainId = tenant, SequenceNumber = 2, EventHash = "two",
+            PreviousEventHash = "one", TrustedTimestamp = cutoff
+        });
+        await db.SaveChangesAsync();
+        var service = new AuditArchivalService(new AuditEventRepository(db), new AuditIntegrityRepository(db),
+            new ArchiveRecordRepository(db), NullLogger<AuditArchivalService>.Instance,
+            new ConfigurationBuilder().Build());
+        var before = await db.ArchiveRecords.CountAsync();
+        var good = await service.PreviewAsync(cutoff);
+        Assert.That(good.EventCount, Is.EqualTo(1));
+        Assert.That(good.CanAttempt, Is.True);
+        Assert.That((await service.PreviewAsync(cutoff.AddDays(1))).BlockedChains, Is.EqualTo(1));
+        db.AddRange(new AuditIntegrityWorkItemEntity { EventId = old.EventId },
+            new AuditSecurityEventEntity { RelatedAuditEventId = old.EventId, DetectedAt = cutoff, Message = "held" },
+            new AuditEventEntity { TenantId = tenant, InsertedDate = old.InsertedDate });
+        await db.SaveChangesAsync();
+        var blocked = await service.PreviewAsync(cutoff);
+        Assert.That(blocked.MissingLinks, Is.EqualTo(1));
+        Assert.That(blocked.WorkReferences, Is.EqualTo(1));
+        Assert.That(blocked.SecurityReferences, Is.EqualTo(1));
+        Assert.That(blocked.CanAttempt, Is.False);
+        Assert.That(await db.ArchiveRecords.CountAsync(), Is.EqualTo(before));
+        Assert.That(await db.AuditEvents.CountAsync(e => e.TenantId == tenant), Is.EqualTo(3));
     }
 
     [TestCase("restore")]

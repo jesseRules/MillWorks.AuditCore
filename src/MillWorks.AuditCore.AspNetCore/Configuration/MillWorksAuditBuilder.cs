@@ -487,7 +487,7 @@ public sealed class MillWorksAuditBuilder
     public void UseArchival(Action<ArchivalOptions> configure)
     {
         Services.AddOptions<ArchivalOptions>()
-            .BindConfiguration("Audit:Archival")
+            .BindConfiguration("Audit:Archive")
             .Configure(configure)
             .ValidateOnStart();
 
@@ -498,7 +498,7 @@ public sealed class MillWorksAuditBuilder
         // AzureBlob-requires-connection-string and AWSs3-not-implemented checks live in
         // ArchivalOptionsValidator (startup failures). Connection-string format errors are
         // wrapped here at resolve time.
-        Services.AddSingleton<BlobServiceClient>(static sp =>
+        Services.AddKeyedSingleton<BlobServiceClient>(typeof(ArchivalOptions), static (sp, _) =>
         {
             var options = sp.GetRequiredService<IOptions<ArchivalOptions>>().Value;
 
@@ -518,7 +518,7 @@ public sealed class MillWorksAuditBuilder
             }
         });
 
-        // Archive background services self-gate on EnableBackgroundArchival inside ExecuteAsync (#12).
+        // Creation also supports read-only previews. Verification runs only with automatic archival.
         Services.AddHostedService<ArchiveCreationBackgroundService>();
         Services.AddHostedService<ArchiveVerificationBackgroundService>();
     }

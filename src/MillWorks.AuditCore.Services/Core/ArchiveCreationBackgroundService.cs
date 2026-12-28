@@ -27,7 +27,7 @@ public sealed class ArchiveCreationBackgroundService(
     {
         var options = archivalOptions.Value;
 
-        if (!options.EnableBackgroundArchival)
+        if (!options.EnableBackgroundArchival && !options.EnableBackgroundPreview)
         {
             logger.LogInformation("ArchiveCreationBackgroundService disabled by configuration");
             return;
@@ -42,7 +42,7 @@ public sealed class ArchiveCreationBackgroundService(
         {
             try
             {
-                logger.LogInformation("Starting scheduled archive creation");
+                logger.LogDebug("Starting scheduled archive assessment");
 
                 using IServiceScope scope = serviceProvider.CreateScope();
                 IAuditArchivalService archivalService =
@@ -50,18 +50,29 @@ public sealed class ArchiveCreationBackgroundService(
 
                 DateTimeOffset archiveBefore = _timeProvider.GetUtcNow().AddDays(-options.RetentionDays);
 
-                AuditArchivalResult result =
-                    await archivalService.ArchiveAuditEventsAsync(archiveBefore, null, stoppingToken);
+                var preview = await archivalService.PreviewAsync(archiveBefore, stoppingToken);
+                logger.LogInformation(
+                    "Audit archive preview at {Cutoff:O}: {EventCount} candidates from {Oldest:O} to {Newest:O}, " +
+                    "{MissingLinks} missing links, {WorkReferences} work references, {SecurityReferences} security references, " +
+                    "{BlockedChains} blocked of {Chains} chains, dry run {DryRun}, can attempt {CanAttempt}",
+                    preview.Cutoff, preview.EventCount, preview.Oldest, preview.Newest, preview.MissingLinks,
+                    preview.WorkReferences, preview.SecurityReferences, preview.BlockedChains, preview.Chains,
+                    options.EnableBackgroundPreview, preview.CanAttempt);
+                if (options.EnableBackgroundArchival && !options.EnableBackgroundPreview && preview.CanAttempt)
+                {
+                    AuditArchivalResult result =
+                        await archivalService.ArchiveAuditEventsAsync(archiveBefore, null, stoppingToken);
 
-                if (result.Success)
-                {
-                    logger.LogInformation(
-                        "Scheduled archival completed: {EventCount} events archived",
-                        result.EventCount);
-                }
-                else
-                {
-                    logger.LogWarning("Scheduled archival completed with issues: {Message}", result.Message);
+                    if (result.Success)
+                    {
+                        logger.LogInformation(
+                            "Scheduled archival completed: {EventCount} events archived",
+                            result.EventCount);
+                    }
+                    else
+                    {
+                        logger.LogWarning("Scheduled archival completed with issues: {Message}", result.Message);
+                    }
                 }
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)

@@ -84,7 +84,7 @@ public class AuditMaintenanceBackgroundServiceTests
         await WaitAsync(cycleCompleted.Task);
         await service.StopAsync(CancellationToken.None);
 
-        _mockArchivalService.Verify(x => x.ArchiveAuditEventsAsync(It.IsAny<DateTimeOffset>(), null, It.IsAny<CancellationToken>()), Times.Once);
+        _mockArchivalService.Verify(x => x.ArchiveAuditEventsAsync(It.IsAny<DateTimeOffset>(), null, It.IsAny<CancellationToken>()), Times.Never);
         _mockMaintenanceService.Verify(x => x.CleanupOldAuditEventsAsync(365, It.IsAny<CancellationToken>()), Times.Once);
         _mockComplianceService.Verify(x => x.ApplyRetentionPolicyAsync(It.IsAny<CancellationToken>()), Times.Once);
         // Every listed chain is checked once: the system chain and the tenant chain.

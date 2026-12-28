@@ -22,6 +22,9 @@ public sealed class ArchivalOptions
     /// </summary>
     public int RetentionDays { get; set; } = 365;
 
+    /// <summary>Schedule aggregate previews without writing blobs or changing audit data.</summary>
+    public bool EnableBackgroundPreview { get; set; }
+
     /// <summary>
     /// Enable background archival process
     /// </summary>
@@ -73,6 +76,17 @@ internal sealed class ArchivalOptionsValidator : IValidateOptions<ArchivalOption
         {
             failures.Add("AWS S3 archival provider is not yet implemented.");
         }
+
+        if (options.EnableBackgroundPreview && options.EnableBackgroundArchival)
+            failures.Add("Choose either archive preview or automatic archival, never both.");
+        if ((options.EnableBackgroundArchival || options.EnableBackgroundPreview) &&
+            options.Provider != ArchivalProvider.AzureBlob)
+            failures.Add("The archive schedule requires Azure Blob storage.");
+        // Task.Delay supports at most UInt32.MaxValue - 1 milliseconds.
+        if (options.StartupDelaySeconds is < 0 or > 4294967)
+            failures.Add("Archive startup delay is outside the supported timer range.");
+        if (options.ArchivalIntervalHours > 1193 || options.VerificationIntervalHours > 1193)
+            failures.Add("Archive interval is outside the supported timer range.");
 
         if (options.RetentionDays <= 0)
         {

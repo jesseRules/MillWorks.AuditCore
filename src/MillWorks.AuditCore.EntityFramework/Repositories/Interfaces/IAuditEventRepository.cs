@@ -7,6 +7,9 @@ namespace MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 /// </summary>
 public interface IAuditEventRepository : IRepository<AuditEventEntity>
 {
+    /// <summary>Aggregate the system archive cutoff without loading event bodies.</summary>
+    Task<ArchiveWindow> ReadArchiveWindowAsync(DateTimeOffset cutoff, CancellationToken ct);
+
     /// <summary>Collect one authorized window with full statistics and bounded payload-free rows.</summary>
     Task<ComplianceEvidence> ReadComplianceAsync(ComplianceScope scope, DateTimeOffset start,
         DateTimeOffset end, string[]? types, CancellationToken ct);

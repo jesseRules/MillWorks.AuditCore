@@ -580,6 +580,53 @@ public class MillWorksAuditBuilderTests
     }
 
     [Test]
+    public async Task PreviewBindsHostSectionAndNeverUsesSharedStorage()
+    {
+        var shared = new Mock<Azure.Storage.Blobs.BlobServiceClient>(MockBehavior.Strict);
+        _services.AddSingleton(shared.Object);
+        _services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Audit:Archive:EnableBackgroundPreview"] = "true",
+                ["Audit:Archive:RetentionDays"] = "90",
+                ["Audit:Archive:Provider"] = "AzureBlob",
+                ["Audit:Archive:ConnectionString"] = "UseDevelopmentStorage=true"
+            }).Build());
+        _builder.UseArchival(_ => { });
+        _services.AddSingleton(Mock.Of<IAuditEventRepository>());
+        _services.AddSingleton(Mock.Of<IAuditIntegrityRepository>());
+        _services.AddSingleton(Mock.Of<IArchiveRecordRepository>());
+        _services.AddScoped<IAuditArchivalService, AuditArchivalService>();
+        using var provider = _services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var settings = provider.GetRequiredService<IOptions<ArchivalOptions>>().Value;
+        Assert.That(settings.RetentionDays, Is.EqualTo(90));
+        Assert.That(settings.EnableBackgroundPreview, Is.True);
+        Assert.That(provider.GetRequiredService<Azure.Storage.Blobs.BlobServiceClient>(), Is.SameAs(shared.Object));
+        Assert.That(provider.GetRequiredKeyedService<Azure.Storage.Blobs.BlobServiceClient>(typeof(ArchivalOptions))
+            .Uri.IsLoopback, Is.True);
+        var archive = scope.ServiceProvider.GetRequiredService<IAuditArchivalService>();
+        var result = await archive.ArchiveAuditEventsAsync(DateTimeOffset.UtcNow);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("preview mode"));
+        shared.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public void PreviewAndAutomaticRemovalCannotBothBeEnabled()
+    {
+        _builder.UseArchival(o =>
+        {
+            o.Provider = ArchivalProvider.AzureBlob;
+            o.ConnectionString = "UseDevelopmentStorage=true";
+            o.EnableBackgroundPreview = o.EnableBackgroundArchival = true;
+        });
+        using var provider = _services.BuildServiceProvider();
+        Assert.Throws<OptionsValidationException>(() =>
+            _ = provider.GetRequiredService<IOptions<ArchivalOptions>>().Value);
+    }
+
+    [Test]
     public void UseArchival_FileSystem_DoesNotThrow()
     {
         _builder.UseArchival(static archival =>

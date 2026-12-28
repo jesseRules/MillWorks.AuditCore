@@ -14,6 +14,42 @@ public sealed class AuditEventRepository(AuditDbContext context)
     : Repository<AuditEventEntity>(context), IAuditEventRepository
 {
     /// <inheritdoc />
+    public async Task<ArchiveWindow> ReadArchiveWindowAsync(DateTimeOffset cutoff, CancellationToken ct)
+    {
+        var candidates = DbSet.AsNoTracking().Where(e => e.InsertedDate < cutoff);
+        var range = await candidates.GroupBy(_ => 1).Select(g => new
+        {
+            Count = g.LongCount(), Oldest = g.Min(e => e.InsertedDate), Newest = g.Max(e => e.InsertedDate)
+        }).SingleOrDefaultAsync(ct);
+        if (range is null) return new(0, null, null, 0, 0, 0, 0, 0);
+
+        var ids = candidates.Select(e => e.EventId);
+        var work = await Context.IntegrityWorkItems.LongCountAsync(w => ids.Contains(w.EventId), ct);
+        var security = await Context.SecurityEvents.LongCountAsync(
+            x => x.RelatedAuditEventId.HasValue && ids.Contains(x.RelatedAuditEventId.Value), ct);
+        var links = Context.AuditIntegrity.AsNoTracking();
+        var selected = links.Where(i => ids.Contains(i.EventId));
+        var ends = selected.GroupBy(i => i.ChainId).Select(g => new
+        {
+            Chain = g.Key, Last = g.Max(i => i.SequenceNumber), Count = g.LongCount()
+        });
+        // One bounded projection per affected chain. Mirror the post-delete successor check.
+        var boundaries = await (from end in ends
+            join last in links on new { end.Chain, end.Last } equals
+                new { Chain = last.ChainId, Last = last.SequenceNumber }
+            select new
+            {
+                end.Count,
+                HasSuccessor = links.Any(i => i.ChainId == end.Chain &&
+                    i.SequenceNumber == end.Last + 1 && i.PreviousEventHash == last.EventHash),
+                HasEarlierSurvivor = links.Any(i => i.ChainId == end.Chain && i.SequenceNumber < end.Last &&
+                    (i.AuditEvent!.InsertedDate == null || i.AuditEvent.InsertedDate >= cutoff))
+            }).ToListAsync(ct);
+        return new(range.Count, range.Oldest, range.Newest, range.Count - boundaries.Sum(x => x.Count),
+            work, security, boundaries.Count, boundaries.Count(x => !x.HasSuccessor || x.HasEarlierSurvivor));
+    }
+
+    /// <inheritdoc />
     public async Task<ComplianceEvidence> ReadComplianceAsync(ComplianceScope scope,
         DateTimeOffset start, DateTimeOffset end, string[]? types, CancellationToken ct)
     {

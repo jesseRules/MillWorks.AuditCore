@@ -8,6 +8,9 @@ namespace MillWorks.AuditCore.Services.Interfaces;
 /// </summary>
 public interface IAuditArchivalService
 {
+    /// <summary>Inspect the global scheduled cutoff without creating or verifying an archive.</summary>
+    Task<AuditArchivePreview> PreviewAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default);
+
     /// <summary>Archives only one explicitly authorized tenant, recording its immutable ownership.</summary>
     Task<AuditArchivalResult> ArchiveTenantEventsAsync(Guid tenantId, Guid actorId,
         DateTimeOffset archiveBefore, CancellationToken cancellationToken = default);

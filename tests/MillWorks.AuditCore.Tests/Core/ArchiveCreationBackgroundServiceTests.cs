@@ -27,6 +27,9 @@ public sealed class ArchiveCreationBackgroundServiceTests
         _mockScope = new Mock<IServiceScope>();
         _mockScopeProvider = new Mock<IServiceProvider>();
         _mockArchivalService = new Mock<IAuditArchivalService>();
+        _mockArchivalService.Setup(a => a.PreviewAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DateTimeOffset cutoff, CancellationToken _) =>
+                new AuditArchivePreview(cutoff, 1, cutoff.AddDays(-1), cutoff.AddDays(-1), 0, 0, 0, 1, 0));
         _mockLogger = new Mock<ILogger<ArchiveCreationBackgroundService>>();
 
         _mockServiceProvider.Setup(p => p.GetService(typeof(IServiceScopeFactory)))
@@ -122,6 +125,31 @@ public sealed class ArchiveCreationBackgroundServiceTests
 
         Assert.That(capturedArchiveBefore, Is.Not.Null);
         Assert.That(capturedArchiveBefore!.Value.Date, Is.EqualTo(expectedArchiveBefore.Date));
+    }
+
+    [TestCase(true, 0)]
+    [TestCase(false, 1)]
+    public async Task PreviewOrBlockedWindowNeverArchives(bool previewOnly, int blocked)
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var cutoff = time.GetUtcNow().AddDays(-90);
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockArchivalService.Setup(a => a.PreviewAsync(cutoff, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                observed.TrySetResult();
+                return new AuditArchivePreview(cutoff, 1, null, null, 0, 0, 0, 1, blocked);
+            });
+        using var service = CreateService(new ArchivalOptions
+        {
+            EnableBackgroundPreview = previewOnly, EnableBackgroundArchival = !previewOnly,
+            StartupDelaySeconds = 0, RetentionDays = 90
+        }, time);
+        await service.StartAsync(CancellationToken.None);
+        await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await service.StopAsync(CancellationToken.None);
+        _mockArchivalService.Verify(a => a.ArchiveAuditEventsAsync(It.IsAny<DateTimeOffset>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private ArchiveCreationBackgroundService CreateService(ArchivalOptions options, TimeProvider? timeProvider = null)

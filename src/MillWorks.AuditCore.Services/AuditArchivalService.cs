@@ -39,8 +39,10 @@ public sealed class AuditArchivalService(
     ILogger<AuditArchivalService> logger,
     IConfiguration configuration,
     ITamperDetectionService? tamperDetectionService = null,
+    [Microsoft.Extensions.DependencyInjection.FromKeyedServices(typeof(ArchivalOptions))]
     BlobServiceClient? blobServiceClient = null,
-    IOptions<SecurityOptions>? securityOptions = null)
+    IOptions<SecurityOptions>? securityOptions = null,
+    IOptions<ArchivalOptions>? archivalOptions = null)
     : IAuditArchivalService
 {
     // EnableTamperDetection drives integrity verification routing. Nullness of tamperDetectionService
@@ -102,7 +104,15 @@ public sealed class AuditArchivalService(
     /// <summary>
     /// Container name for storing audit archives
     /// </summary>
-    private readonly string _containerName = configuration["Audit:Archive:ContainerName"] ?? "audit-archives";
+    private readonly string _containerName = archivalOptions?.Value.ContainerName ?? configuration["Audit:Archive:ContainerName"] ?? "audit-archives";
+
+    /// <inheritdoc />
+    public async Task<AuditArchivePreview> PreviewAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default)
+    {
+        var window = await auditEventRepository.ReadArchiveWindowAsync(cutoff, cancellationToken);
+        return new(cutoff, window.Events, window.Oldest, window.Newest, window.MissingLinks,
+            window.WorkReferences, window.SecurityReferences, window.Chains, window.BlockedChains);
+    }
 
     /// <summary>
     /// Archives audit events older than the specified date by streaming them into a gzip
@@ -111,7 +121,9 @@ public sealed class AuditArchivalService(
     /// </summary>
     public Task<AuditArchivalResult> ArchiveAuditEventsAsync(
         DateTimeOffset archiveBefore, string? archiveId = null, CancellationToken cancellationToken = default) =>
-        ArchiveCoreAsync(archiveBefore, archiveId, null, null, cancellationToken);
+        archivalOptions?.Value.EnableBackgroundPreview == true
+            ? Task.FromResult(new AuditArchivalResult { Message = "System archival is in preview mode." })
+            : ArchiveCoreAsync(archiveBefore, archiveId, null, null, cancellationToken);
 
     /// <inheritdoc />
     public Task<AuditArchivalResult> ArchiveTenantEventsAsync(Guid tenantId, Guid actorId,

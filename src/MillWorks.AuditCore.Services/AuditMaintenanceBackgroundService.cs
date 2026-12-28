@@ -118,7 +118,7 @@ public sealed class AuditMaintenanceBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// Executes a single cycle of audit maintenance tasks, including cleanup, archival, compliance checks, and tamper detection.
+    /// Executes a single cycle of audit maintenance tasks, including cleanup, compliance checks, and tamper detection.
     /// </summary>
     /// <param name="stoppingToken"></param>
     private async Task ExecuteCycleAsync(CancellationToken stoppingToken)
@@ -127,19 +127,9 @@ public sealed class AuditMaintenanceBackgroundService : BackgroundService
 
         var maintenanceService = scope.ServiceProvider.GetRequiredService<IAuditMaintenanceService>();
         var complianceService = scope.ServiceProvider.GetRequiredService<IAuditComplianceService>();
-        var archivalService = scope.ServiceProvider.GetRequiredService<IAuditArchivalService>();
         var tamperService = scope.ServiceProvider.GetRequiredService<ITamperDetectionService>();
 
-        if (_configuration.GetValue("Audit:Archive:Enabled", true))
-        {
-            var archiveAfterDays = _configuration.GetValue("Audit:Archive:ArchiveAfterDays", 90);
-            var archiveBefore = _timeProvider.GetUtcNow().AddDays(-archiveAfterDays);
-
-            var archiveResult = await archivalService.ArchiveAuditEventsAsync(archiveBefore, null, stoppingToken);
-            if (archiveResult.Success)
-                _logger.LogInformation("Archived {Count} audit events", archiveResult.EventCount);
-        }
-
+        // Only ArchiveCreationBackgroundService owns the scheduled archive cutoff.
         var retentionDays = _configuration.GetValue("Audit:RetentionDays", 365);
         var deletedCount = await maintenanceService.CleanupOldAuditEventsAsync(retentionDays, stoppingToken);
         _logger.LogInformation("Cleaned up {Count} old audit events", deletedCount);
@@ -199,13 +189,12 @@ public sealed class AuditMaintenanceBackgroundService : BackgroundService
             using var scope = _serviceProvider.CreateScope();
             _ = scope.ServiceProvider.GetRequiredService<IAuditMaintenanceService>();
             _ = scope.ServiceProvider.GetRequiredService<IAuditComplianceService>();
-            _ = scope.ServiceProvider.GetRequiredService<IAuditArchivalService>();
             _ = scope.ServiceProvider.GetRequiredService<ITamperDetectionService>();
         }
         catch (InvalidOperationException ex)
         {
             throw new InvalidOperationException(
-                "AuditMaintenanceBackgroundService requires IAuditMaintenanceService, IAuditComplianceService, IAuditArchivalService, and ITamperDetectionService to be registered.",
+                "AuditMaintenanceBackgroundService requires IAuditMaintenanceService, IAuditComplianceService, and ITamperDetectionService to be registered.",
                 ex);
         }
     }
