@@ -322,28 +322,8 @@ public sealed class AuditArchivalServicePerformanceTests
             .Setup(x => x.GetBlobClient(It.IsAny<string>()))
             .Returns(mockBlob.Object);
 
-        // Archival pipes compressed bytes through a System.IO.Pipelines.Pipe whose reader
-        // side is passed to UploadAsync. The mock drains the stream into a byte counter
-        // (not a MemoryStream) so the test measures the service's own allocation, not the
-        // captured payload.
-        mockBlob
-            .Setup(x => x.UploadAsync(
-                It.IsAny<Stream>(),
-                It.IsAny<bool>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(async (Stream stream, bool _, CancellationToken ct) =>
-            {
-                var buffer = new byte[64 * 1024];
-                long total = 0;
-                int read;
-                while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0)
-                {
-                    total += read;
-                }
-
-                _lastUploadByteCount = total;
-                return null! as Response<BlobContentInfo>;
-            });
+        // Include stored copy readback in the measured operation.
+        ArchiveBlobFixture.Capture(mockBlob, size => _lastUploadByteCount = size);
     }
 
     private static async IAsyncEnumerable<T> ToAsyncEnumerable<T>(

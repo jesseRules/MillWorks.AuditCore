@@ -133,6 +133,9 @@ public sealed class AuditArchiveSqlServerTests
             var saved = await Archive(writer).ArchiveTenantEventsAsync(tenant, Guid.NewGuid(), cutoff);
             Assert.That(saved.Success, Is.True, saved.Message);
             Assert.That(saved.EventCount, Is.EqualTo(1));
+            var receipt = await writer.ArchiveRecords.AsNoTracking().SingleAsync(r => r.ArchiveId == saved.ArchiveId);
+            Assert.That(receipt.LastVerifiedAt, Is.Not.Null);
+            Assert.That(receipt.Metadata, Does.Contain("blob_etag"));
             await Verify(1);
             await Append(cutoff.AddHours(1));
             await Verify(2);
@@ -195,6 +198,19 @@ public sealed class AuditArchiveSqlServerTests
         Assert.That(await db.AuditEvents.CountAsync(e => e.TenantId == tenant), Is.EqualTo(3));
     }
 
+    private sealed class LostAcknowledgement : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+    {
+        public bool Armed { get; set; }
+        public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction,
+            Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData, CancellationToken ct = default)
+        {
+            if (!Armed) return Task.CompletedTask;
+            Armed = false;
+            throw new IOException("Simulated lost SQL commit acknowledgement");
+        }
+    }
+
+    [TestCase("lost-commit")]
     [TestCase("restore")]
     [TestCase("work")]
     [TestCase("security")]
@@ -202,9 +218,12 @@ public sealed class AuditArchiveSqlServerTests
     [TestCase("head")]
     [TestCase("mutation")]
     [TestCase("digest")]
+    [TestCase("readback")]
     public async Task ArchivePrefix(string scenario)
     {
+        var acknowledgement = new LostAcknowledgement();
         await using var db = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
+            .AddInterceptors(acknowledgement)
             .UseSqlServer(_connection).Options);
         await db.Database.EnsureCreatedAsync();
         var tenant = Guid.NewGuid();
@@ -246,7 +265,9 @@ public sealed class AuditArchiveSqlServerTests
                 if (scenario == "mutation")
                     await db.Set<AuditEventEntity>().Where(e => e.EventId == old.EventId)
                         .ExecuteUpdateAsync(s => s.SetProperty(e => e.EventType, "changed"), ct);
-                return null! as Response<BlobContentInfo>;
+                acknowledgement.Armed = scenario == "lost-commit";
+                if (scenario == "readback") payload.WriteByte(1);
+                return ArchiveBlobFixture.Uploaded();
             });
         blob.Setup(x => x.ExistsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Response.FromValue(true, null!));
         blob.Setup(x => x.OpenReadAsync(It.IsAny<BlobOpenReadOptions>(), It.IsAny<CancellationToken>()))
@@ -268,13 +289,14 @@ public sealed class AuditArchiveSqlServerTests
         Assert.That(await events.AnyAsync(e => e.EventId == tail.EventId), Is.True);
         verifier.Verify(x => x.VerifyIntegrityAsync(old.EventId, It.IsAny<CancellationToken>()), Times.Once);
         Assert.That(payload.Length, Is.Positive, result.Message);
-        if (scenario is "head" or "work" or "security" or "mutation")
+        if (scenario is "readback" or "head" or "work" or "security" or "mutation")
         {
             Assert.That(result.Success, Is.False);
             Assert.That(await events.AnyAsync(e => e.EventId == old.EventId), Is.True);
             Assert.That(await links.CountAsync(i => i.ChainId == tenant), Is.EqualTo(2));
             Assert.That(result.Message, Does.Contain(scenario switch
             {
+                "readback" => "Stored archive digest",
                 "head" => "linked successor",
                 "mutation" => "changed during upload",
                 _ => "REFERENCE"
@@ -283,6 +305,13 @@ public sealed class AuditArchiveSqlServerTests
         }
 
         Assert.That(result.Success, Is.True, result.Message);
+        if (scenario == "lost-commit")
+        {
+            Assert.That(result.Message, Does.Contain("confirmed after transaction error"));
+            blob.Verify(x => x.DeleteIfExistsAsync(It.IsAny<DeleteSnapshotsOption>(),
+                It.IsAny<BlobRequestConditions>(), It.IsAny<CancellationToken>()), Times.Never);
+            Assert.That(await db.ArchiveRecords.CountAsync(x => x.ArchiveId == result.ArchiveId), Is.EqualTo(1));
+        }
         Assert.That(result.EventCount, Is.EqualTo(scenario == "pages" ? 501 : 1));
         Assert.That(await events.CountAsync(e => e.TenantId == tenant && e.InsertedDate < cutoff), Is.Zero);
         Assert.That(await links.CountAsync(i => i.ChainId == tenant), Is.EqualTo(1));

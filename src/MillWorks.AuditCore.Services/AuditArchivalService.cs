@@ -147,14 +147,28 @@ public sealed class AuditArchivalService(
         {
             var existing = await archiveRecordRepository.GetByArchiveIdAsync(archiveId, cancellationToken);
 
+            if (existing is not null && existing.Status != MillWorksArchiveStatus.Completed)
+                return new AuditArchivalResult { ArchiveId = archiveId, Success = false,
+                    Message = "Archive ID already reserved. Reconcile the existing attempt before retrying." };
             if (existing?.Status == MillWorksArchiveStatus.Completed)
             {
+                if (existing.ArchiveVersion == "2.0")
+                {
+                    using var metadata = JsonDocument.Parse(existing.Metadata ?? "{}");
+                    var root = metadata.RootElement;
+                    if (!root.TryGetProperty("TenantId", out var owner) || owner.ValueKind != JsonValueKind.Null ||
+                        !root.TryGetProperty("cutoff", out var cutoff) || cutoff.GetDateTimeOffset() != archiveBefore)
+                        return new AuditArchivalResult { ArchiveId = archiveId,
+                            Message = "Archive ID belongs to another scope or cutoff." };
+                }
                 activity?.SetTag(AuditActivitySource.Tags.ArchiveId, archiveId);
                 activity?.SetTag(AuditActivitySource.Tags.Outcome, "already_exists");
                 return new AuditArchivalResult
                 {
                     ArchiveId = archiveId,
                     Success = true,
+                    EventCount = existing.EventCount,
+                    ArchiveSize = existing.SizeBytes,
                     Message = "Archive already exists"
                 };
             }
@@ -178,7 +192,8 @@ public sealed class AuditArchivalService(
 
         AuditArchiveRecordEntity? archiveRecord = null;
         BlobClient? blobClient = null;
-        Task? uploadTask = null;
+        Task<Azure.Response<BlobContentInfo>>? uploadTask = null;
+        var ownsRecord = false;
         var blobWriteStarted = false;
 
         try
@@ -196,6 +211,7 @@ public sealed class AuditArchivalService(
             await archiveRecordRepository.AddAsync(archiveRecord, cancellationToken);
             await archiveRecordRepository.SaveChangesAsync(cancellationToken);
 
+            ownsRecord = true;
             var eventCount = await auditEventRepository.CountAsync(
                 selection, cancellationToken);
 
@@ -248,7 +264,7 @@ public sealed class AuditArchivalService(
 
             // Start upload consumer first so the producer has somewhere to drain into.
             await using var readerStream = pipe.Reader.AsStream();
-            uploadTask = blobClient.UploadAsync(readerStream, overwrite: true, cancellationToken);
+            uploadTask = blobClient.UploadAsync(readerStream, overwrite: false, cancellationToken);
 
             try
             {
@@ -386,7 +402,9 @@ public sealed class AuditArchivalService(
                 throw;
             }
 
-            await uploadTask.ConfigureAwait(false);
+            var uploaded = (await uploadTask.ConfigureAwait(false)).Value;
+            if (uploaded.ETag == default)
+                throw new InvalidOperationException("Storage did not identify the uploaded archive.");
 
             var fileHashBase64 = Convert.ToBase64String(fileHasher.GetHashAndReset());
 
@@ -397,6 +415,25 @@ public sealed class AuditArchivalService(
             archiveRecord.DateRangeEnd = maxDate ?? DateTimeOffset.MaxValue;
             archiveRecord.SizeBytes = uploadSize;
             archiveRecord.Hash = fileHashBase64;
+            // Read the exact stored bytes before entering the destructive transaction.
+            // Versioned accounts support immutable version selection. Azurite uses If-Match.
+            var stored = string.IsNullOrEmpty(uploaded.VersionId) ? blobClient : blobClient.WithVersion(uploaded.VersionId);
+            await using (var stream = await stored.OpenReadAsync(ReadOptions(uploaded.ETag), cancellationToken))
+            {
+                var actual = Convert.ToBase64String(await SHA256.HashDataAsync(stream, cancellationToken));
+                if (!string.Equals(actual, fileHashBase64, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Stored archive digest differs from the uploaded evidence.");
+            }
+            archiveRecord.ArchiveVersion = "2.0";
+            archiveRecord.LastVerifiedAt = DateTimeOffset.UtcNow;
+            archiveRecord.Metadata = JsonSerializer.Serialize(new
+            {
+                TenantId = tenantId,
+                blob_etag = uploaded.ETag.ToString(),
+                blob_version = uploaded.VersionId,
+                verified_at = archiveRecord.LastVerifiedAt,
+                cutoff = archiveBefore
+            });
             archiveRecord.Status = MillWorksArchiveStatus.Completed;
 
             await auditEventRepository.ExecuteInTransactionAsync(async () =>
@@ -504,10 +541,8 @@ public sealed class AuditArchivalService(
                 }
             }
 
-            // If we started a blob write, a partial or fully-committed blob may exist.
-            // Delete it so subsequent retries don't see a half-written payload.
-            // IMPORTANT: Await the upload task first (with a timeout) so the delete doesn't
-            // race against a still-running commit — otherwise a partial blob can survive.
+            // Wait for the upload result before conditional cleanup. A lost storage acknowledgement
+            // leaves an unconfirmed object for reconciliation, never an unconditional delete.
             if (blobWriteStarted && blobClient is not null)
             {
                 if (uploadTask is not null)
@@ -519,13 +554,17 @@ public sealed class AuditArchivalService(
                     }
                     catch
                     {
-                        // Upload failed or timed out — safe to proceed with cleanup.
+                        // Without a confirmed ETag, leave storage untouched.
                     }
                 }
 
                 try
                 {
-                    await blobClient.DeleteIfExistsAsync(cancellationToken: CancellationToken.None);
+                    // Never clean up an earlier run's blob or a concurrent replacement.
+                    if (uploadTask is { IsCompletedSuccessfully: true } &&
+                        (await uploadTask).Value is { } written && written.ETag != default)
+                        await blobClient.DeleteIfExistsAsync(conditions: new BlobRequestConditions { IfMatch = written.ETag },
+                            cancellationToken: CancellationToken.None);
                 }
                 catch (Exception cleanupEx)
                 {
@@ -535,7 +574,12 @@ public sealed class AuditArchivalService(
                 }
             }
 
-            if (archiveRecord != null)
+            if (!ownsRecord && archiveRecord != null)
+            {
+                // A concurrent insert can win the unique archive ID. Never mark that winner failed.
+                await auditEventRepository.ClearChangeTrackerAsync(CancellationToken.None);
+            }
+            if (ownsRecord && archiveRecord != null)
             {
                 await archiveRecordRepository.UpdateStatusAsync(result.ArchiveId,
                     MillWorksArchiveStatus.Failed, ex.Message, CancellationToken.None);
@@ -546,6 +590,22 @@ public sealed class AuditArchivalService(
             result.Message = $"Archive failed: {ex.Message}";
             return result;
         }
+    }
+
+    private static BlobOpenReadOptions ReadOptions(Azure.ETag? etag) => new(allowModifications: false)
+    {
+        BufferSize = _downloadBufferBytes,
+        Conditions = etag.HasValue ? new BlobRequestConditions { IfMatch = etag.Value } : null
+    };
+
+    private static (BlobClient, BlobOpenReadOptions) StoredCopy(BlobClient client, AuditArchiveRecordEntity record)
+    {
+        if (record.ArchiveVersion != "2.0") return (client, ReadOptions(null));
+        using var json = JsonDocument.Parse(record.Metadata ?? throw new InvalidDataException("Missing archive receipt."));
+        var tag = json.RootElement.GetProperty("blob_etag").GetString();
+        if (string.IsNullOrWhiteSpace(tag)) throw new InvalidDataException("Missing archive ETag.");
+        var version = json.RootElement.GetProperty("blob_version").GetString();
+        return (string.IsNullOrEmpty(version) ? client : client.WithVersion(version), ReadOptions(new Azure.ETag(tag)));
     }
 
     /// <summary>
@@ -604,7 +664,7 @@ public sealed class AuditArchivalService(
         }
 
         var containerClient = blobServiceClient.GetBlobContainerClient(archiveRecord.ContainerName);
-        var blobClient = containerClient.GetBlobClient(archiveRecord.BlobName);
+        var (blobClient, readOptions) = StoredCopy(containerClient.GetBlobClient(archiveRecord.BlobName), archiveRecord);
 
         if (!await blobClient.ExistsAsync(cancellationToken))
         {
@@ -623,7 +683,7 @@ public sealed class AuditArchivalService(
                 using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
                 await using var blobStream = await blobClient.OpenReadAsync(
-                    new BlobOpenReadOptions(allowModifications: false) { BufferSize = _downloadBufferBytes },
+                    readOptions,
                     cancellationToken).ConfigureAwait(false);
 
                 await using var hashingStream = new HashingReadStream(blobStream, hasher, leaveOpen: true);
@@ -1112,7 +1172,7 @@ public sealed class AuditArchivalService(
             }
 
             var container = blobServiceClient.GetBlobContainerClient(archive.ContainerName);
-            var blob = container.GetBlobClient(archive.BlobName);
+            var (blob, readOptions) = StoredCopy(container.GetBlobClient(archive.BlobName), archive);
             if (!await blob.ExistsAsync(cancellationToken))
             {
                 logger.LogError("Archive blob missing for {ArchiveId}", archiveId);
@@ -1124,7 +1184,7 @@ public sealed class AuditArchivalService(
 
             using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             await using var blobStream = await blob.OpenReadAsync(
-                new BlobOpenReadOptions(allowModifications: false) { BufferSize = _downloadBufferBytes },
+                readOptions,
                 cancellationToken).ConfigureAwait(false);
             await using var hashingStream = new HashingReadStream(blobStream, hasher, leaveOpen: true);
             var buffer = new byte[_downloadBufferBytes];

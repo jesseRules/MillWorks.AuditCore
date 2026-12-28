@@ -182,14 +182,7 @@ public class AuditArchivalServiceCompressionTests
 
         // Archival pipes bytes through a System.IO.Pipelines.Pipe whose reader side is
         // passed to UploadAsync. Drain it so the pipe writer doesn't block.
-        mockBlobClient
-            .Setup(static x => x.UploadAsync(It.IsAny<Stream>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Returns(static async (Stream s, bool _, CancellationToken ct) =>
-            {
-                var buf = new byte[8192];
-                while (await s.ReadAsync(buf.AsMemory(0, buf.Length), ct) > 0) { }
-                return null! as Response<BlobContentInfo>;
-            });
+        ArchiveBlobFixture.Capture(mockBlobClient);
 
         mockBlobClient
             .Setup(static x => x.DeleteIfExistsAsync(

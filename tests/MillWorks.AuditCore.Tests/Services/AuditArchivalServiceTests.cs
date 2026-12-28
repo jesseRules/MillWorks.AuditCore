@@ -233,14 +233,7 @@ public class AuditArchivalServiceTests
         mockContainer
             .Setup(x => x.GetBlobClient(It.IsAny<string>()))
             .Returns(mockBlob.Object);
-        mockBlob
-            .Setup(x => x.UploadAsync(It.IsAny<Stream>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Returns(async (Stream s, bool _, CancellationToken ct) =>
-            {
-                var buf = new byte[8192];
-                while (await s.ReadAsync(buf.AsMemory(0, buf.Length), ct) > 0) { }
-                return null! as Azure.Response<BlobContentInfo>;
-            });
+        ArchiveBlobFixture.Capture(mockBlob);
         mockBlob
             .Setup(x => x.DeleteIfExistsAsync(
                 It.IsAny<DeleteSnapshotsOption>(),
@@ -657,14 +650,7 @@ public class AuditArchivalServiceTests
         mockContainer
             .Setup(x => x.GetBlobClient(It.IsAny<string>()))
             .Returns(mockBlob.Object);
-        mockBlob
-            .Setup(x => x.UploadAsync(It.IsAny<Stream>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Returns(async (Stream s, bool _, CancellationToken ct) =>
-            {
-                var buf = new byte[8192];
-                while (await s.ReadAsync(buf.AsMemory(0, buf.Length), ct) > 0) { }
-                return null! as Azure.Response<BlobContentInfo>;
-            });
+        ArchiveBlobFixture.Capture(mockBlob);
         mockBlob
             .Setup(x => x.DeleteIfExistsAsync(
                 It.IsAny<DeleteSnapshotsOption>(),
