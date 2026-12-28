@@ -224,4 +224,7 @@ public interface IAuditIntegrityRepository : IRepository<AuditIntegrityEntity>
     IAsyncEnumerable<AuditIntegrityEntity> StreamByEventIdsAsync(
         IReadOnlyList<Guid> eventIds,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Reads the first retained link inside the caller's archive transaction.</summary>
+    Task<AuditIntegrityEntity?> GetFirstBySequenceAsync(Guid chainId, CancellationToken cancellationToken);
 }

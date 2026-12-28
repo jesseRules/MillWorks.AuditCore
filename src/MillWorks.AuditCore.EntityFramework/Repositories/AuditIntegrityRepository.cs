@@ -558,4 +558,9 @@ public sealed class AuditIntegrityRepository(AuditDbContext context)
             .Where(ai => eventIds.Contains(ai.EventId) && ai.AlgorithmVersion < algorithmVersion)
             .ExecuteDeleteAsync(cancellationToken);
     }
+
+    /// <inheritdoc />
+    public Task<AuditIntegrityEntity?> GetFirstBySequenceAsync(Guid chainId, CancellationToken cancellationToken) =>
+        DbSet.AsNoTracking().Where(i => i.ChainId == chainId)
+            .OrderBy(i => i.SequenceNumber).FirstOrDefaultAsync(cancellationToken);
 }

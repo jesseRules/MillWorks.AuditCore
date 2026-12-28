@@ -7,6 +7,16 @@ namespace MillWorks.AuditCore.Services.Mapping;
 /// <summary>Private archive transport retaining event content and ownership. Never returned by query or disclosure APIs.</summary>
 internal sealed class AuditArchivedEvent
 {
+    [JsonPropertyName("id")]
+    public Guid Id { get; set; }
+    [JsonPropertyName("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+    [JsonPropertyName("created_by_id")]
+    public Guid CreatedById { get; set; }
+    [JsonPropertyName("updated_at")]
+    public DateTimeOffset? UpdatedAt { get; set; }
+    [JsonPropertyName("updated_by_id")]
+    public Guid? UpdatedById { get; set; }
     [JsonPropertyName("event_id")]
     public Guid EventId { get; set; }
     [JsonPropertyName("entity_id")]
@@ -66,6 +76,11 @@ internal sealed class AuditArchivedEvent
 
     public static AuditArchivedEvent From(AuditEventEntity entity) => new()
     {
+        Id = entity.Id,
+        CreatedAt = entity.CreatedAt,
+        CreatedById = entity.CreatedById,
+        UpdatedAt = entity.UpdatedAt,
+        UpdatedById = entity.UpdatedById,
         EventId = entity.EventId,
         EntityId = entity.EntityId,
         InsertedDate = entity.InsertedDate,
@@ -98,6 +113,11 @@ internal sealed class AuditArchivedEvent
 
     public AuditEventEntity ToEntity() => new()
     {
+        Id = Id,
+        CreatedAt = CreatedAt,
+        CreatedById = CreatedById,
+        UpdatedAt = UpdatedAt,
+        UpdatedById = UpdatedById,
         EventId = EventId,
         EntityId = EntityId,
         InsertedDate = InsertedDate,

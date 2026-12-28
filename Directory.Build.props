@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <!-- Default version; synchronize any project-level Version overrides for coordinated releases. -->
-        <Version>1.16.0-dev.10</Version>
+        <Version>1.16.0-dev.11</Version>
         <AssemblyVersion>1.16.0.0</AssemblyVersion>
         <FileVersion>1.16.0.0</FileVersion>
 
@@ -19,7 +19,8 @@
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageTags>audit;logging;compliance;security;tamper-detection;efcore;aspnetcore</PackageTags>
-        <PackageReleaseNotes>v1.16.0-dev.10: Seek the first verification page from the minimum sequence in the counted window. No schema change from dev.9.
+        <PackageReleaseNotes>v1.16.0-dev.11: Archive verified prefixes transactionally, retain signing key identifiers and reject changed rows or missing successors.
+        v1.16.0-dev.10: Seek the first verification page from the minimum sequence in the counted window. No schema change from dev.9.
 
 v1.16.0-dev.9: Apply AddAuditExecutionLinks before opting in to execution origins. Map AuditExecutionLinkEntity beside the consumer outbox. Operational links use tenant and channel scope and remain separate from identity receipts and audit chain content.
 

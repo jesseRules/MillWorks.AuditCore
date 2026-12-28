@@ -219,6 +219,9 @@ public sealed class AuditArchivalService(
             using var eventsHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
             var eventIds = new List<Guid>(eventCount);
+            var versions = new List<byte[]>(eventCount);
+            var linkIds = new List<Guid>();
+            var boundaries = new Dictionary<Guid, (long Sequence, string Hash)>();
             DateTimeOffset? minDate = null;
             DateTimeOffset? maxDate = null;
 
@@ -275,6 +278,7 @@ public sealed class AuditArchivalService(
                             }
 
                             eventIds.Add(entity.EventId);
+                            versions.Add(entity.RowVersion);
                             if (entity.InsertedDate is { } inserted)
                             {
                                 if (minDate is null || inserted < minDate) minDate = inserted;
@@ -311,7 +315,11 @@ public sealed class AuditArchivalService(
                                            .StreamByEventIdsAsync(eventIds, cancellationToken)
                                            .ConfigureAwait(false))
                         {
-                            var integrityDto = integrity.ToDto();
+                            linkIds.Add(integrity.Id);
+                            if (!boundaries.TryGetValue(integrity.ChainId, out var last) ||
+                                integrity.SequenceNumber > last.Sequence)
+                                boundaries[integrity.ChainId] = (integrity.SequenceNumber, integrity.EventHash);
+                            var integrityDto = AuditArchivedIntegrity.From(integrity);
                             JsonSerializer.Serialize(jsonWriter, integrityDto, _streamJsonOptions);
 
                             integrityWritten++;
@@ -370,6 +378,8 @@ public sealed class AuditArchivalService(
 
             var fileHashBase64 = Convert.ToBase64String(fileHasher.GetHashAndReset());
 
+            if (eventIds.Count != eventCount)
+                throw new InvalidOperationException("Archive selection changed during upload.");
             archiveRecord.EventCount = eventIds.Count;
             archiveRecord.DateRangeStart = minDate ?? DateTimeOffset.MinValue;
             archiveRecord.DateRangeEnd = maxDate ?? DateTimeOffset.MaxValue;
@@ -381,11 +391,34 @@ public sealed class AuditArchivalService(
             {
                 await archiveRecordRepository.UpdateAsync(archiveRecord, cancellationToken);
 
-                await auditEventRepository.ExecuteDeleteWhereAsync(
-                    e => eventIds.Contains(e.EventId) && (!tenantId.HasValue || e.TenantId == tenantId), cancellationToken);
+                // ExecuteDelete runs immediately. Delete only the links actually uploaded.
+                foreach (var ids in linkIds.Chunk(500))
+                {
+                    if (await auditIntegrityRepository.ExecuteDeleteWhereAsync(
+                            i => ids.Contains(i.Id), cancellationToken) != ids.Length)
+                        throw new InvalidOperationException("Archive links changed during upload.");
+                }
 
-                await auditIntegrityRepository.ExecuteDeleteWhereAsync(
-                    i => eventIds.Contains(i.EventId), cancellationToken);
+                // A date cutoff must leave a suffix, including a head for the next append.
+                foreach (var (chain, last) in boundaries)
+                {
+                    var first = await auditIntegrityRepository.GetFirstBySequenceAsync(chain, cancellationToken);
+                    if (first is null || first.SequenceNumber != checked(last.Sequence + 1) ||
+                        first.PreviousEventHash != last.Hash)
+                        throw new InvalidOperationException("Archive must leave a linked successor in each chain.");
+                }
+
+                for (var offset = 0; offset < eventIds.Count; offset += 500)
+                {
+                    var size = Math.Min(500, eventIds.Count - offset);
+                    var ids = eventIds.GetRange(offset, size);
+                    var tokens = versions.GetRange(offset, size);
+                    if (await auditEventRepository.ExecuteDeleteWhereAsync(
+                            e => ids.Contains(e.EventId) && tokens.Contains(e.RowVersion) &&
+                                 e.InsertedDate < archiveBefore && (!tenantId.HasValue || e.TenantId == tenantId),
+                            cancellationToken) != size)
+                        throw new InvalidOperationException("Archive events changed during upload.");
+                }
 
                 await archiveRecordRepository.SaveChangesAsync(cancellationToken);
             }, cancellationToken);
@@ -443,6 +476,21 @@ public sealed class AuditArchivalService(
         catch (Exception ex)
         {
             logger.LogError(ex, "Archive operation failed");
+
+            // A lost commit acknowledgement must never cause deletion of the durable archive.
+            if (archiveRecord?.Status == MillWorksArchiveStatus.Completed)
+            {
+                await auditEventRepository.ClearChangeTrackerAsync(CancellationToken.None);
+                var persisted = await archiveRecordRepository.GetByArchiveIdAsync(result.ArchiveId, CancellationToken.None);
+                if (persisted?.Status == MillWorksArchiveStatus.Completed)
+                {
+                    result.Success = true;
+                    result.Message = "Archive completion confirmed after transaction error.";
+                    result.ArchiveSize = persisted.SizeBytes;
+                    result.EndTime = DateTimeOffset.UtcNow;
+                    return result;
+                }
+            }
 
             // If we started a blob write, a partial or fully-committed blob may exist.
             // Delete it so subsequent retries don't see a half-written payload.
@@ -625,6 +673,8 @@ public sealed class AuditArchivalService(
         catch (Exception ex)
         {
             activity?.SetTag(AuditActivitySource.Tags.Outcome, "failure");
+            // A failed insert (including a replay) must not be retried by the next SaveChanges.
+            await auditEventRepository.ClearChangeTrackerAsync(CancellationToken.None);
             logger.LogError(ex, "Restore operation failed for archive {ArchiveId}", archiveId);
             result.Message = $"Restore failed: {ex.Message}";
             return result;
@@ -644,7 +694,7 @@ public sealed class AuditArchivalService(
         var eventBatch = new List<AuditEventEntity>(_restoreBatchSize);
         var integrityBatch = new List<AuditIntegrityEntity>(_restoreBatchSize);
         var pendingEvents = new Queue<AuditArchivedEvent>();
-        var pendingIntegrity = new Queue<AuditIntegrityDto>();
+        var pendingIntegrity = new Queue<AuditArchivedIntegrity>();
 
         try
         {
@@ -694,7 +744,7 @@ public sealed class AuditArchivalService(
                     }
                 }
 
-                if (tenantId.HasValue && pendingIntegrity.Count > 0 && eventBatch.Count > 0)
+                if (pendingIntegrity.Count > 0 && eventBatch.Count > 0)
                     await FlushEventBatchAsync(eventBatch, cancellationToken).ConfigureAwait(false);
                 while (pendingIntegrity.Count > 0)
                 {
@@ -702,7 +752,6 @@ public sealed class AuditArchivalService(
                     if (tenantId.HasValue && !await auditEventRepository.ExistsAsync(
                             e => e.EventId == dto.EventId && e.TenantId == tenantId, cancellationToken))
                         throw new AuditAdministrationConflictException("Archive integrity evidence has no event in the authorized tenant.");
-                    dto.AuditEvent = null;
                     var entity = dto.ToEntity();
                     entity.AuditEvent = null;
                     integrityBatch.Add(entity);
@@ -832,7 +881,7 @@ public sealed class AuditArchivalService(
         ref JsonReaderState state,
         ref ParseContext ctx,
         Queue<AuditArchivedEvent> pendingEvents,
-        Queue<AuditIntegrityDto> pendingIntegrity,
+        Queue<AuditArchivedIntegrity> pendingIntegrity,
         out int consumed)
     {
         var reader = new Utf8JsonReader(span, isFinalBlock, state);
@@ -890,7 +939,7 @@ public sealed class AuditArchivalService(
                         }
 
                         var objectBytes = span.Slice(objectStart, (int)reader.BytesConsumed - objectStart);
-                        var dto = JsonSerializer.Deserialize<AuditIntegrityDto>(objectBytes);
+                        var dto = JsonSerializer.Deserialize<AuditArchivedIntegrity>(objectBytes);
                         if (dto is not null)
                         {
                             pendingIntegrity.Enqueue(dto);

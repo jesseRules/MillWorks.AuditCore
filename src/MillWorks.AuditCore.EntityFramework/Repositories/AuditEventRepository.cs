@@ -346,14 +346,25 @@ public sealed class AuditEventRepository(AuditDbContext context)
     }
 
     /// <inheritdoc />
-    public IAsyncEnumerable<AuditEventEntity> StreamByDateAsync(
-        System.Linq.Expressions.Expression<Func<AuditEventEntity, bool>> predicate,
-        CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<AuditEventEntity> StreamByDateAsync(
+        Expression<Func<AuditEventEntity, bool>> predicate,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        return DbSet.AsNoTracking()
-            .Where(predicate)
-            .OrderBy(static ae => ae.InsertedDate)
-            .AsAsyncEnumerable();
+        // Release the reader before the caller verifies each event on the same connection.
+        const int size = 500;
+        var source = DbSet.AsNoTracking().Where(predicate);
+        var query = source;
+        while (true)
+        {
+            var page = await query.OrderBy(e => e.InsertedDate).ThenBy(e => e.EventId)
+                .Take(size).ToListAsync(cancellationToken);
+            foreach (var item in page) yield return item;
+            if (page.Count < size) yield break;
+            var date = page[^1].InsertedDate;
+            var id = page[^1].EventId;
+            query = source.Where(e => (date == null ? e.InsertedDate != null : e.InsertedDate > date)
+                || (e.InsertedDate == date && e.EventId.CompareTo(id) > 0));
+        }
     }
 
     /// <inheritdoc />

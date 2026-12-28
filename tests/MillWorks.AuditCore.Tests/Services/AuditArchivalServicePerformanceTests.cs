@@ -250,7 +250,8 @@ public sealed class AuditArchivalServicePerformanceTests
             .Setup(x => x.ExecuteDeleteWhereAsync(
                 It.IsAny<Expression<Func<AuditEventEntity, bool>>>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(eventCount);
+            .ReturnsAsync((Expression<Func<AuditEventEntity, bool>> p, CancellationToken _) =>
+                eventEntities.Count(p.Compile()));
         _mockAuditEventRepository
             .Setup(x => x.AddAsync(It.IsAny<AuditEventEntity>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AuditEventEntity e, CancellationToken _) => e);
