@@ -1,3 +1,9 @@
+using System.Security.Cryptography;
+using MillWorks.AuditCore.Abstractions.Dto;
+using MillWorks.AuditCore.Abstractions.Models;
+using MillWorks.AuditCore.Services.Interfaces;
+using MillWorks.AuditCore.Services.TamperDetection;
+using MillWorks.AuditCore.Tests.Helpers;
 using Azure;
 using MillWorks.AuditCore.Services.TamperDetection.Interfaces;
 using Azure.Storage.Blobs;
@@ -55,6 +61,94 @@ public sealed class AuditArchiveSqlServerTests
         command.CommandText = sql;
         command.CommandTimeout = 60;
         await command.ExecuteNonQueryAsync();
+    }
+
+    [Test]
+    public async Task SignedPrefixRoundTripsThroughAzuriteAndSurvivesAnotherAppend()
+    {
+        if (Environment.GetEnvironmentVariable("MILLWORKS_AZURITE_TESTS_ENABLED") != "1")
+            Assert.Ignore("Requires an existing local Azurite on port 10000.");
+
+        var tenant = Guid.NewGuid();
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-1);
+        var storage = new BlobServiceClient("UseDevelopmentStorage=true",
+            new BlobClientOptions(BlobClientOptions.ServiceVersion.V2023_11_03));
+        var container = storage.GetBlobContainerClient($"audit-fixture-{Guid.NewGuid():N}");
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Audit:Archive:ContainerName"] = container.Name
+        }).Build();
+        using var rsa = RSA.Create(2048);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var options = new DbContextOptionsBuilder<AuditDbContext>().UseSqlServer(_connection).Options;
+        TamperDetectionService Integrity(AuditDbContext context) => new(
+            new AuditEventRepository(context), new AuditIntegrityRepository(context),
+            Mock.Of<IAuditSecurityEventService>(), NullLogger<TamperDetectionService>.Instance,
+            IntegrityTestCrypto.Hasher, IntegrityTestCrypto.CreateHmacSigner(key, "fixture-hmac"),
+            IntegrityTestCrypto.CreateRsaSigner(rsa, "fixture-rsa"));
+        AuditArchivalService Archive(AuditDbContext context) => new(
+            new AuditEventRepository(context), new AuditIntegrityRepository(context),
+            new ArchiveRecordRepository(context), NullLogger<AuditArchivalService>.Instance,
+            config, Integrity(context), storage);
+
+        async Task<Guid> Append(DateTimeOffset time)
+        {
+            await using var db = new AuditDbContext(options);
+            var row = new AuditEventEntity
+            {
+                TenantId = tenant, EventType = "Archive.Fixture", InsertedDate = time,
+                User = "fixture", UserId = Guid.NewGuid(), JsonData = "{}"
+            };
+            db.AuditEvents.Add(row);
+            await db.SaveChangesAsync();
+            await Integrity(db).CreateIntegrityRecordAsync(new AuditIntegrityDto
+            {
+                EventId = row.EventId, TenantId = tenant, InsertedDate = time,
+                EventType = row.EventType, User = row.User, UserId = row.UserId, JsonData = row.JsonData
+            });
+            return row.EventId;
+        }
+
+        async Task Verify(int count)
+        {
+            await using var db = new AuditDbContext(options);
+            var result = await Integrity(db).VerifyChainIntegrityAsync(AuditChainScope.ForTenant(tenant));
+            Assert.That(result.EventsChecked, Is.EqualTo(count));
+            Assert.That(result.IsValid, Is.True);
+            Assert.That(result.ChainBroken, Is.False);
+        }
+
+        await using var writer = new AuditDbContext(options);
+        await writer.Database.EnsureCreatedAsync();
+        var first = await Append(cutoff.AddDays(-1));
+        await Append(cutoff);
+        await Verify(2);
+        await container.CreateAsync();
+        try
+        {
+            var saved = await Archive(writer).ArchiveTenantEventsAsync(tenant, Guid.NewGuid(), cutoff);
+            Assert.That(saved.Success, Is.True, saved.Message);
+            Assert.That(saved.EventCount, Is.EqualTo(1));
+            await Verify(1);
+            await Append(cutoff.AddHours(1));
+            await Verify(2);
+
+            await using var reader = new AuditDbContext(options);
+            var archive = Archive(reader);
+            Assert.That(await archive.ValidateArchiveIntegrityAsync(saved.ArchiveId), Is.True);
+            var restored = await archive.RestoreTenantEventsAsync(tenant, saved.ArchiveId);
+            Assert.That(restored.Success, Is.True, restored.Message);
+            Assert.That(restored.RestoredEventCount, Is.EqualTo(1));
+            await Verify(3);
+            var link = await reader.Set<AuditIntegrityEntity>().AsNoTracking().SingleAsync(i => i.EventId == first);
+            Assert.That(link.HmacKeyId, Is.EqualTo("fixture-hmac"));
+            Assert.That(link.DigitalSignatureKeyId, Is.EqualTo("fixture-rsa"));
+            Assert.That(await Integrity(reader).VerifyIntegrityAsync(first), Is.True);
+        }
+        finally
+        {
+            await container.DeleteAsync();
+        }
     }
 
     [TestCase("restore")]
