@@ -1,3 +1,4 @@
+using MillWorks.AuditCore.Tests.Helpers;
 using MillWorks.AuditCore.Services.Sinks.Identity;
 using System.Diagnostics;
 using Microsoft.Data.SqlClient;
@@ -50,8 +51,9 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             o => o.UseSqlServer(target.ConnectionString, sql => sql.CommandTimeout(1))).BuildServiceProvider();
         var writer = new AuditEntityBatchWriter(remote.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<AuditEntityBatchWriter>.Instance);
-        var processor = new ObservedProcessor(new AuditBatchProcessor(writer, Mock.Of<IAuditEventBatchWriter>(),
-            TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance));
+        var processor = new ObservedProcessor(new SplitDeliveryProcessor(new DeliveryEvidenceRepository(local),
+            new AuditBatchProcessor(writer, Mock.Of<IAuditEventBatchWriter>(),
+                TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance), [tenant], TestAuditWriteAuthorization.Instance));
         await using var services = new ServiceCollection().AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection))
             .AddSingleton(TimeProvider.System).AddSingleton<IOutboxStateStore, OutboxStateStore>()
             .AddSingleton<IAuditBatchProcessor>(processor).BuildServiceProvider();
@@ -104,18 +106,20 @@ public sealed partial class EnvelopeIdentitySqlServerTests
 
             // Deliver one claim, then deliberately omit its local acknowledgement.
             var state = services.GetRequiredService<IOutboxStateStore>();
-            var claim = await state.ClaimAsync(Guid.NewGuid(), 4, TimeSpan.FromMilliseconds(100), default);
+            var claim = await state.ClaimAsync(Guid.NewGuid(), 4, TimeSpan.FromSeconds(2), default);
             Assert.That(claim.Claims, Has.Length.EqualTo(4));
             var rows = claim.Claims.Select(x => new ClaimedOutboxRow
             {
-                RowId = x.Id, AttemptCount = x.AttemptCount, CreatedAt = x.CreatedAt,
+                RowId = x.Id, LeaseToken = x.Token, AttemptCount = x.AttemptCount, CreatedAt = x.CreatedAt,
                 Envelope = QueuedEnvelopeValidator.Read(x.EnvelopeJson, x.EnvelopeVersion)
             }).ToArray();
             var first = await processor.ProcessBatchAsync(rows, default);
             Assert.That(first.Outcomes.Select(x => x.Status), Is.All.EqualTo(RowStatus.Succeeded));
             Assert.That(await db.AuditLogs.CountAsync(), Is.EqualTo(4));
             Assert.That(await local.AuditOutbox.CountAsync(x => x.Status == AuditOutboxStatus.InFlight), Is.EqualTo(4));
-            await Task.Delay(200);
+            await Task.Delay(2100);
+            var expired = await processor.ProcessBatchAsync(rows, default);
+            Assert.That(expired.Outcomes.Select(x => x.Status), Is.All.EqualTo(RowStatus.Failed));
             var recovery = Stopwatch.GetTimestamp();
             var recovered = await state.RecoverAsync(Guid.NewGuid(), 4, default);
             Assert.That(recovered.Applied, Is.EquivalentTo(claim.Claims.Select(x => x.Id)));

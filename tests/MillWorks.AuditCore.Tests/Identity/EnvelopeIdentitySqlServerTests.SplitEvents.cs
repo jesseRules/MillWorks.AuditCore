@@ -50,7 +50,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         Assert.That(claims, Has.Length.EqualTo(4));
         var rows = claims.Select(x => new ClaimedOutboxRow
         {
-            RowId = x.Id, AttemptCount = x.AttemptCount, CreatedAt = x.CreatedAt,
+            RowId = x.Id, LeaseToken = x.Token, AttemptCount = x.AttemptCount, CreatedAt = x.CreatedAt,
             Envelope = QueuedEnvelopeValidator.Read(x.EnvelopeJson, x.EnvelopeVersion)
         }).ToArray();
 
@@ -76,8 +76,22 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             var writer = new AuditEventBatchWriter(logger, NullLogger<AuditEventBatchWriter>.Instance);
             var processor = new AuditBatchProcessor(Mock.Of<IAuditEntityBatchWriter>(), writer,
                 TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance);
+
+            // Check that the destination catalog cannot substitute for the trusted source.
+            if (expected == RowStatus.Succeeded)
+            {
+                await using var wrong = destination.Context();
+                var wrongRoute = new SplitDeliveryProcessor(new DeliveryEvidenceRepository(wrong), processor,
+                    [tenant], TestAuditWriteAuthorization.Instance);
+                var rejected = await wrongRoute.ProcessBatchAsync(input, default);
+                Assert.That(rejected.Outcomes.Select(x => x.Status), Is.All.EqualTo(RowStatus.Failed));
+            }
+
+            // The conflict control deliberately probes the underlying destination ledger.
+            IAuditBatchProcessor delivery = expected == RowStatus.Failed ? processor :
+                new SplitDeliveryProcessor(new DeliveryEvidenceRepository(local), processor, [tenant], TestAuditWriteAuthorization.Instance);
             var started = Stopwatch.GetTimestamp();
-            var result = await processor.ProcessBatchAsync(input, default);
+            var result = await delivery.ProcessBatchAsync(input, default);
             var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             Assert.That(result.Outcomes.Select(x => x.RowId), Is.EquivalentTo(input.Select(x => x.RowId)));
             foreach (var outcome in result.Outcomes)

@@ -135,7 +135,7 @@ public sealed class AuditOutboxDrainer(
             {
                 valid.Add(new ClaimedOutboxRow
                 {
-                    RowId = row.Id, Envelope = QueuedEnvelopeValidator.Read(row.EnvelopeJson, row.EnvelopeVersion),
+                    RowId = row.Id, LeaseToken = row.Token, Envelope = QueuedEnvelopeValidator.Read(row.EnvelopeJson, row.EnvelopeVersion),
                     AttemptCount = row.AttemptCount, CreatedAt = row.CreatedAt
                 });
             }

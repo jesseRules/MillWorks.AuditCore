@@ -7,7 +7,9 @@ namespace MillWorks.AuditCore.Services.Sinks.Recovery;
 internal static class QueuedEnvelopeValidator
 {
     internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    internal static AuditEnvelope Read(string payload, int version)
+    internal static AuditEnvelope Read(string payload, int version) => Read(payload, version, out _);
+
+    internal static AuditEnvelope Read(string payload, int version, out string fingerprint)
     {
         if (version != TransactionalOutboxSink.CurrentEnvelopeVersion) throw new InvalidDataException("unsupported_version");
         try
@@ -25,8 +27,7 @@ internal static class QueuedEnvelopeValidator
                 (envelope.Kind == AuditEnvelopeKind.ExplicitEvent && string.IsNullOrWhiteSpace(envelope.EventType)) ||
                 (envelope.PropertyChanges?.Any(x => x is null || string.IsNullOrWhiteSpace(x.PropertyName)) ?? false))
                 throw new InvalidDataException("invalid_contract");
-            Identity.AuditEnvelopeContent.Validate(envelope);
-            _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
+            fingerprint = Identity.AuditEnvelopeContent.Fingerprint(envelope);
             return ExecutionOrigin.Restore(envelope, json);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or FormatException)

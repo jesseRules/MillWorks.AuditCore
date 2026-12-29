@@ -31,6 +31,10 @@ internal sealed class ClaimedOutboxRow
     /// </summary>
     public required Guid RowId { get; init; }
 
+    // Only the source claim supplies this. Never deserialize ownership from the envelope.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? LeaseToken { get; init; }
+
     /// <summary>
     /// The deserialized envelope to process.
     /// </summary>
