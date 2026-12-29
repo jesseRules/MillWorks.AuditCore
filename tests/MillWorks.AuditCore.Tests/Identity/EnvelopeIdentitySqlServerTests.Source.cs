@@ -98,8 +98,14 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                 builder.Options.Environment = "Development";
                 builder.UseEntityFramework(ef => ef.ConnectionString = target._connection);
             });
-            services.AddSingleton<OutboxStorage>();
-            services.AddScoped(_ => new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(source._connection)));
+            Assert.Throws<InvalidOperationException>(() => OutboxStorage.BindDelivery(services, source._connection,
+                expectedSource, expectedDestination, FixtureRoute, [tenant]));
+            services.AddScoped<IAuditDeliveryAuthorization, FixtureDeliveryAuthority>();
+            Assert.Throws<AuditPublicationAuthorizationException>(() => OutboxStorage.BindDelivery(services,
+                source._connection, expectedSource, expectedSource, FixtureRoute, [tenant]));
+            Assert.Throws<AuditPublicationAuthorizationException>(() => OutboxStorage.BindDelivery(services,
+                source._connection, expectedSource, expectedDestination, FixtureRoute, []));
+            OutboxStorage.BindDelivery(services, source._connection, expectedSource, expectedDestination, FixtureRoute, [tenant]);
             await using var provider = services.BuildServiceProvider();
             await using var scope = provider.CreateAsyncScope();
             var links = scope.ServiceProvider.GetRequiredService<IAuditExecutionLinkRepository>();
@@ -114,6 +120,44 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             Assert.That(await links.ExpireAsync(Guid.NewGuid(), "outbox", cutoff, 1, default), Is.Zero);
             Assert.That(await links.ExpireAsync(tenant, "outbox", cutoff, 1, default), Is.EqualTo(1));
             Assert.That(await links.FindAsync(tenant, "outbox", key, default), Is.Null);
+            Assert.That(await destination.Set<AuditExecutionLinkEntity>().CountAsync(), Is.EqualTo(2));
+
+            // Repoint an already-open custody session at the populated destination.
+            var custody = OutboxStorage.Resolve(scope.ServiceProvider);
+            await custody.Database.OpenConnectionAsync();
+            var session = (SqlConnection)custody.Database.GetDbConnection();
+            session.StatisticsEnabled = true;
+            session.ResetStatistics();
+            Assert.That(await links.FindAsync(tenant, "outbox", key, default), Is.Null);
+            var stats = session.RetrieveStatistics();
+            session.StatisticsEnabled = false;
+            Assert.That(stats["ServerRoundtrips"], Is.EqualTo(1L));
+            TestContext.Progress.WriteLine($"BOUND rcsi={rcsi} trips={stats["ServerRoundtrips"]} received={stats["BytesReceived"]}");
+            await session.ChangeDatabaseAsync(target._database);
+            var wrongStore = await Assert.ThrowsAsync<SqlException>(() => links.ExpireAsync(tenant, "outbox", cutoff, 1, default));
+            Assert.That(wrongStore!.Number, Is.EqualTo(51071));
+            Assert.That(await destination.Set<AuditExecutionLinkEntity>().CountAsync(), Is.EqualTo(2));
+
+            // Change the effective principal on the actual destination after a successful lookup.
+            await destination.Database.ExecuteSqlRawAsync("""
+                CREATE USER other_delivery WITHOUT LOGIN;
+                GRANT SELECT, DELETE ON audit.AuditExecutionLinks TO other_delivery;
+                """);
+            var remoteDb = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
+            await remoteDb.Database.OpenConnectionAsync();
+            await using var command = remoteDb.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "EXECUTE AS USER = 'other_delivery'";
+            await command.ExecuteNonQueryAsync();
+            try
+            {
+                var wrongUser = await Assert.ThrowsAsync<SqlException>(() => links.ExpireAsync(tenant, "event", cutoff, 1, default));
+                Assert.That(wrongUser!.Number, Is.EqualTo(51071));
+            }
+            finally
+            {
+                command.CommandText = "REVERT";
+                await command.ExecuteNonQueryAsync();
+            }
             Assert.That(await destination.Set<AuditExecutionLinkEntity>().CountAsync(), Is.EqualTo(2));
         }
         finally
@@ -139,7 +183,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         await using var incorrect = new AuditSourceDbContext(new DbContextOptionsBuilder<AuditSourceDbContext>()
             .UseSqlServer(_connection).Options);
         Assert.Throws<InvalidOperationException>(() => _ = incorrect.Model);
-        await using var missing = new ServiceCollection().AddSingleton<OutboxStorage>()
+        await using var missing = new ServiceCollection().AddScoped(_ => existing)
             .AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection)).BuildServiceProvider();
         Assert.Throws<InvalidOperationException>(() => OutboxStorage.Resolve(missing));
     }
@@ -192,16 +236,19 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             var reconcile = new CustodyReconciliation(new CustodyEvidenceRepository(local, destination));
             Assert.That((await reconcile.CompareAsync(tenant, ids, default)).Values, Is.All.EqualTo(CustodyFinding.PendingWithoutReceipt));
             Assert.That((await reconcile.CompareAsync(Guid.NewGuid(), ids, default)).Values, Is.All.EqualTo(CustodyFinding.Unverified));
-            await using var services = new ServiceCollection().AddSingleton<OutboxStorage>()
-                .AddScoped(_ => new AuditSourceDbContext(options))
+            var server = await local.Database.SqlQueryRaw<string>(
+                "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Value]").SingleAsync();
+            var registrations = new ServiceCollection().AddLogging()
                 .AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection))
                 .AddSingleton(TimeProvider.System).AddSingleton<IOutboxStateStore, OutboxStateStore>()
-                .AddScoped<IAuditBatchProcessor>(sp => new SplitDeliveryProcessor(
-                    new DeliveryEvidenceRepository(sp.GetRequiredService<AuditSourceDbContext>()),
-                    new AuditBatchProcessor(new AuditEntityBatchWriter(sp.GetRequiredService<IServiceScopeFactory>(),
-                        NullLogger<AuditEntityBatchWriter>.Instance), Mock.Of<IAuditEventBatchWriter>(),
-                        TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance), [tenant], FixtureRoute, new FixtureDeliveryAuthority()))
-                .BuildServiceProvider();
+                .AddScoped<IAuditEntityBatchWriter, AuditEntityBatchWriter>()
+                .AddSingleton(Mock.Of<IAuditEventBatchWriter>())
+                .AddScoped<IAuditDeliveryAuthorization, FixtureDeliveryAuthority>();
+            var grants = new List<Guid> { tenant };
+            OutboxStorage.BindDelivery(registrations, source._connection, new(server, source._database, "dbo"),
+                new(server, _database, "dbo"), FixtureRoute, grants);
+            grants.Clear();
+            await using var services = registrations.BuildServiceProvider();
             var factory = services.GetRequiredService<IServiceScopeFactory>();
             using var observer = new AuditOutboxQueueObserver();
             using var drainer = new AuditOutboxDrainer(factory, NullLogger<AuditOutboxDrainer>.Instance,
