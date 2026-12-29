@@ -236,8 +236,10 @@ public sealed class MillWorksAuditBuilder
 
         // Register ALL repositories
         Services.AddScoped<IAuditEventRepository, AuditEventRepository>();
+        // Retention, execution links and recovery must share the same scoped outbox owner.
+        Services.AddScoped<AuditCustodyDbContext>(OutboxStorage.Resolve);
         Services.AddScoped<IAuditExecutionLinkRepository>(sp =>
-            new AuditExecutionLinkRepository(sp.GetRequiredService<AuditDbContext>(), OutboxStorage.Resolve(sp)));
+            new AuditExecutionLinkRepository(sp.GetRequiredService<AuditDbContext>(), sp.GetRequiredService<AuditCustodyDbContext>()));
         Services.AddScoped<IAuditIntegrityRepository, AuditIntegrityRepository>();
         Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
         Services.AddScoped<IArchiveRecordRepository, ArchiveRecordRepository>();

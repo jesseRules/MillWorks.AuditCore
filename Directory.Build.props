@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <!-- Default version; synchronize any project-level Version overrides for coordinated releases. -->
-        <Version>1.16.0-dev.14</Version>
+        <Version>1.16.0-dev.15</Version>
         <AssemblyVersion>1.16.0.0</AssemblyVersion>
         <FileVersion>1.16.0.0</FileVersion>
 
@@ -19,7 +19,8 @@
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageTags>audit;logging;compliance;security;tamper-detection;efcore;aspnetcore</PackageTags>
-        <PackageReleaseNotes>v1.16.0-dev.14 adds migration 20261229003606_IndexCompletedOutboxRetention for ordered completed outbox previews.
+        <PackageReleaseNotes>v1.16.0-dev.15 exposes the scoped outbox custody context for retention and adds guarded split delivery infrastructure. Shared mode requires no new migration. The dedicated source history is for explicitly provisioned separate sources only.
+v1.16.0-dev.14 adds migration 20261229003606_IndexCompletedOutboxRetention for ordered completed outbox previews.
 v1.16.0-dev.13: Verify the stored Azure Blob version before archiving linked events and retain the readback receipt for restore.
         v1.16.0-dev.12: Schedule read-only archive previews under Audit:Archive with dedicated Azure Blob storage and explicit removal controls.
         v1.16.0-dev.11: Archive verified prefixes transactionally, retain signing key identifiers and reject changed rows or missing successors.

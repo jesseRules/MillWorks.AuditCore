@@ -108,6 +108,8 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             OutboxStorage.BindDelivery(services, source._connection, expectedSource, expectedDestination, FixtureRoute, [tenant]);
             await using var provider = services.BuildServiceProvider();
             await using var scope = provider.CreateAsyncScope();
+            Assert.That(scope.ServiceProvider.GetRequiredService<AuditCustodyDbContext>(),
+                Is.SameAs(scope.ServiceProvider.GetRequiredService<AuditSourceDbContext>()));
             var links = scope.ServiceProvider.GetRequiredService<IAuditExecutionLinkRepository>();
             Assert.That(await links.FindAsync(tenant, "outbox", key, default), Is.Null);
             Assert.That((await links.FindAsync(tenant, "event", key, default))?.ExecutionId, Is.EqualTo(direct.ExecutionId));

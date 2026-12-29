@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using MillWorks.AuditCore.Abstractions.Dto;
 using MillWorks.AuditCore.AspNetCore.Configuration;
 using MillWorks.AuditCore.AspNetCore.Extensions;
+using MillWorks.AuditCore.EntityFramework.Data;
 using MillWorks.AuditCore.EntityFramework.Entities;
 using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 using MillWorks.AuditCore.Services.Database.Options;
@@ -211,6 +212,15 @@ public sealed class OptionsFlowTests
         var ex = Assert.Throws<InvalidOperationException>(
             () => provider.GetRequiredService<HmacSha256Signer>());
         Assert.That(ex!.Message, Does.Contain(nameof(SecurityOptions.IntegrityKeyMasterKeyBase64)));
+    }
+
+    [Test]
+    public async Task SharedCustodyUsesTheScopedAuditContext()
+    {
+        await using var provider = BuildServices(null, null).BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        Assert.That(scope.ServiceProvider.GetRequiredService<AuditCustodyDbContext>(),
+            Is.SameAs(scope.ServiceProvider.GetRequiredService<AuditDbContext>()));
     }
 
     private static ServiceCollection BuildServices(
