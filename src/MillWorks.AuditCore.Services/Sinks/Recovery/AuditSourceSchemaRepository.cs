@@ -8,22 +8,24 @@ internal sealed class AuditSourceSchemaRepository(AuditSourceDbContext source)
 {
     public async Task EnsureProvisionedAsync(CancellationToken ct)
     {
-        var inventory = await source.Database.SqlQueryRaw<string>("""
+        if ((await InventoryAsync(ct)).Count == 0)
+            await source.Database.MigrateAsync(ct);
+        await VerifyAsync(ct);
+    }
+
+    private Task<List<string>> InventoryAsync(CancellationToken ct) =>
+        source.Database.SqlQueryRaw<string>("""
             SELECT t.name AS [Value] FROM sys.tables t WHERE t.schema_id = SCHEMA_ID(N'audit')
             UNION ALL SELECT N'#incomplete' WHERE ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION'), 0) <> 1
             """).ToListAsync(ct);
-        if (inventory.Count > 0)
-        {
-            var expected = source.Model.GetEntityTypes().Select(x => x.GetTableName()!)
-                .Append(AuditSourceDbContext.HistoryTable).ToHashSet(StringComparer.Ordinal);
-            if (!expected.SetEquals(inventory) ||
-                !(await source.Database.GetAppliedMigrationsAsync(ct)).SequenceEqual(source.Database.GetMigrations()))
-                throw new InvalidOperationException("Existing audit custody requires explicit reconciliation.");
-        }
-        else
-        {
-            await source.Database.MigrateAsync(ct);
-        }
+
+    internal async Task VerifyAsync(CancellationToken ct)
+    {
+        var expected = source.Model.GetEntityTypes().Select(x => x.GetTableName()!)
+            .Append(AuditSourceDbContext.HistoryTable).ToHashSet(StringComparer.Ordinal);
+        if (!expected.SetEquals(await InventoryAsync(ct)) ||
+            !(await source.Database.GetAppliedMigrationsAsync(ct)).SequenceEqual(source.Database.GetMigrations()))
+            throw new InvalidOperationException("Missing or unexpected audit custody requires explicit provisioning or reconciliation.");
 
         var guards = await source.Database.SqlQueryRaw<int>("""
             SELECT COUNT(*) AS [Value] FROM sys.check_constraints c

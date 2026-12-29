@@ -44,7 +44,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         await Outbox(raw, [first with { EnvelopeId = Guid.NewGuid() }, change], source: source);
         var conflict = new Producer(tenant, AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "invoice.status")!);
         await Assert.ThrowsAsync<AuditIdentityConflictException>(() => Outbox(raw, [first], source: conflict));
-        var repo = new AuditExecutionLinkRepository(db);
+        var repo = new AuditExecutionLinkRepository(db, db);
         Assert.That(await links.CountAsync(), Is.EqualTo(2));
         Assert.That(await repo.FindAsync(Guid.NewGuid(), "outbox", first.ExplicitEventId!.Value, default), Is.Null);
         var rows = await db.AuditOutbox.AsNoTracking().ToDictionaryAsync(row => row.IdempotencyKey);

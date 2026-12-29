@@ -236,7 +236,8 @@ public sealed class MillWorksAuditBuilder
 
         // Register ALL repositories
         Services.AddScoped<IAuditEventRepository, AuditEventRepository>();
-        Services.AddScoped<IAuditExecutionLinkRepository, AuditExecutionLinkRepository>();
+        Services.AddScoped<IAuditExecutionLinkRepository>(sp =>
+            new AuditExecutionLinkRepository(sp.GetRequiredService<AuditDbContext>(), OutboxStorage.Resolve(sp)));
         Services.AddScoped<IAuditIntegrityRepository, AuditIntegrityRepository>();
         Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
         Services.AddScoped<IArchiveRecordRepository, ArchiveRecordRepository>();

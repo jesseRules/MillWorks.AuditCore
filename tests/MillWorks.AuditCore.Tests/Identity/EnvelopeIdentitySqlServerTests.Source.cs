@@ -8,6 +8,9 @@ using MillWorks.AuditCore.Abstractions.Enums;
 using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.EntityFramework.Data;
 using MillWorks.AuditCore.EntityFramework.Entities;
+using Microsoft.Extensions.Configuration;
+using MillWorks.AuditCore.AspNetCore.Extensions;
+using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 using MillWorks.AuditCore.Services.Database.Options;
 using MillWorks.AuditCore.Services.Sinks;
 using MillWorks.AuditCore.Services.Sinks.Processing;
@@ -20,6 +23,98 @@ namespace MillWorks.AuditCore.Tests.Identity;
 
 public sealed partial class EnvelopeIdentitySqlServerTests
 {
+    [Test]
+    public async Task DedicatedSourceInspectionNeverProvisionsOrAdoptsPopulatedStores()
+    {
+        var source = new EnvelopeIdentitySqlServerTests(rcsi);
+        var target = new EnvelopeIdentitySqlServerTests(rcsi);
+        try
+        {
+            await source.CreateEmptyAsync();
+            await target.CreateEmptyAsync();
+            await using var local = new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(source._connection));
+            await using var destination = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
+                .UseSqlServer(target._connection, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", "audit")).Options);
+            var inspection = new SplitStoreInspectionRepository(local, destination);
+            Task Inspect() => inspection.VerifyFreshPairAsync(source._database, target._database, default);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
+            Assert.That(await local.Database.GetAppliedMigrationsAsync(), Is.Empty);
+            await new AuditSourceSchemaRepository(local).EnsureProvisionedAsync(default);
+            await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
+            Assert.That(await destination.Database.GetAppliedMigrationsAsync(), Is.Empty);
+            await destination.Database.MigrateAsync();
+            await using var wrongHistory = target.Context();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => new SplitStoreInspectionRepository(local, wrongHistory)
+                .VerifyFreshPairAsync(source._database, target._database, default));
+            var start = Stopwatch.GetTimestamp();
+            await Inspect();
+            var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            TestContext.Progress.WriteLine($"INSPECT rcsi={rcsi} freshPairMs={elapsed:F3}");
+            await using (var fault = await destination.Database.BeginTransactionAsync())
+            {
+                await destination.Database.ExecuteSqlRawAsync("CREATE TABLE [audit].[UnexpectedEvidence] (Id int NOT NULL)");
+                await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
+                await fault.RollbackAsync();
+            }
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                inspection.VerifyFreshPairAsync(target._database, source._database, default));
+
+            var tenant = Guid.NewGuid();
+            var key = Guid.NewGuid();
+            AuditExecutionLinkEntity Link(string channel) => new()
+            {
+                TenantId = tenant, LogicalId = key, Channel = channel, OperationKey = "invoice.status",
+                ExecutionId = Guid.NewGuid(), AttemptId = Guid.NewGuid(), EnvelopeId = Guid.NewGuid(),
+                AcceptedAt = DateTimeOffset.UtcNow
+            };
+            await using (var fault = await local.Database.BeginTransactionAsync())
+            {
+                local.Add(Link("outbox"));
+                await local.SaveChangesAsync();
+                await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
+                await fault.RollbackAsync();
+                local.ChangeTracker.Clear();
+            }
+            await Inspect();
+            var remote = Link("outbox");
+            var direct = Link("event");
+            destination.AddRange(remote, direct);
+            await destination.SaveChangesAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+            services.AddMillWorksAudit(builder =>
+            {
+                builder.Options.Environment = "Development";
+                builder.UseEntityFramework(ef => ef.ConnectionString = target._connection);
+            });
+            services.AddSingleton<OutboxStorage>();
+            services.AddScoped(_ => new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(source._connection)));
+            await using var provider = services.BuildServiceProvider();
+            await using var scope = provider.CreateAsyncScope();
+            var links = scope.ServiceProvider.GetRequiredService<IAuditExecutionLinkRepository>();
+            Assert.That(await links.FindAsync(tenant, "outbox", key, default), Is.Null);
+            Assert.That((await links.FindAsync(tenant, "event", key, default))?.ExecutionId, Is.EqualTo(direct.ExecutionId));
+            var origin = Link("outbox");
+            local.Add(origin);
+            await local.SaveChangesAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
+            Assert.That((await links.FindAsync(tenant, "outbox", key, default))?.ExecutionId, Is.EqualTo(origin.ExecutionId));
+            var cutoff = DateTimeOffset.UtcNow.AddMinutes(1);
+            Assert.That(await links.ExpireAsync(Guid.NewGuid(), "outbox", cutoff, 1, default), Is.Zero);
+            Assert.That(await links.ExpireAsync(tenant, "outbox", cutoff, 1, default), Is.EqualTo(1));
+            Assert.That(await links.FindAsync(tenant, "outbox", key, default), Is.Null);
+            Assert.That(await destination.Set<AuditExecutionLinkEntity>().CountAsync(), Is.EqualTo(2));
+        }
+        finally
+        {
+            await target.DropDisposableDatabase();
+            await source.DropDisposableDatabase();
+        }
+    }
+
     [Test]
     public async Task DedicatedSourcePreservesSharedHistoryAndRejectsAmbiguousSelection()
     {

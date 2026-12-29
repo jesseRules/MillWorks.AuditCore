@@ -5,13 +5,14 @@ using MillWorks.AuditCore.EntityFramework.Repositories.Interfaces;
 
 namespace MillWorks.AuditCore.EntityFramework.Repositories;
 
-public sealed class AuditExecutionLinkRepository(AuditDbContext db) : IAuditExecutionLinkRepository
+public sealed class AuditExecutionLinkRepository(AuditDbContext db, AuditCustodyDbContext custody) : IAuditExecutionLinkRepository
 {
     private IQueryable<AuditExecutionLinkEntity> Scoped(Guid tenantId, string channel)
     {
         if (tenantId == Guid.Empty || channel is not ("entity" or "event" or "outbox"))
             throw new ArgumentException("An audit tenant and known identity channel are required.");
-        return db.Set<AuditExecutionLinkEntity>().AsNoTracking()
+        var store = channel == "outbox" ? custody : db;
+        return store.Set<AuditExecutionLinkEntity>().AsNoTracking()
             .Where(x => x.Channel == channel && x.TenantId == tenantId);
     }
 
