@@ -10,12 +10,20 @@ namespace MillWorks.AuditCore.Services.Sinks.Recovery;
 /// <summary>Separate custody is an explicit host choice. A missing source must never select the destination.</summary>
 internal sealed class OutboxStorage
 {
-    private OutboxStorage() { }
+    private readonly ProducerTargetInterceptor? _producer;
 
-    // Only for a dedicated delivery container. No producer, worker or migration registration.
+    internal OutboxStorage(AuditInspectionTarget source, string? producerPrincipal)
+    {
+        if (producerPrincipal is not null)
+            _producer = new ProducerTargetInterceptor(source with { Principal = producerPrincipal });
+    }
+
+    internal ProducerTargetInterceptor Producer => _producer ?? throw new AuditPublicationAuthorizationException();
+
+    // Producer access requires its own explicit principal. No worker or migration registration.
     internal static void BindDelivery(IServiceCollection services, string sourceConnection,
         AuditInspectionTarget source, AuditInspectionTarget destination, AuditDeliveryRoute route,
-        IEnumerable<Guid> tenants)
+        IEnumerable<Guid> tenants, string? producerPrincipal = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceConnection);
         ArgumentNullException.ThrowIfNull(route);
@@ -36,7 +44,7 @@ internal sealed class OutboxStorage
         var remoteGuard = new DeliveryTargetInterceptor(destination);
         var options = new DbContextOptionsBuilder<AuditSourceDbContext>(AuditSourceDbContext.SqlServerOptions(sourceConnection))
             .AddInterceptors(localGuard).Options;
-        services.AddSingleton(new OutboxStorage());
+        services.AddSingleton(new OutboxStorage(source, producerPrincipal));
         services.AddScoped(_ => new AuditSourceDbContext(options));
         services.ConfigureDbContext<AuditDbContext>(builder => builder.AddInterceptors(remoteGuard));
         services.RemoveAll<IAuditBatchProcessor>();

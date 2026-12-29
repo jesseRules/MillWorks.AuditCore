@@ -119,6 +119,7 @@ internal sealed partial class AuditOutboxWriter
                 SELECT 0 AS Status, CAST(NULL AS uniqueidentifier) AS LogicalId, @@ROWCOUNT AS Inserted;
             END
             """;
+        placement?.Producer.GuardRaw(command);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var conflicts = new List<Guid>();
         var unverified = new List<Guid>();

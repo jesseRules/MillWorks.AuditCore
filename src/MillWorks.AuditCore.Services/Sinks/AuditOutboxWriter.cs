@@ -30,7 +30,8 @@ namespace MillWorks.AuditCore.Services.Sinks;
 internal sealed partial class AuditOutboxWriter(
     IConsumerDbContextAccessor accessor,
     IOptions<EntityFrameworkOptions> options,
-    ILogger<AuditOutboxWriter> logger)
+    ILogger<AuditOutboxWriter> logger,
+    Recovery.OutboxStorage? placement = null)
     : IAuditIdentityAwareOutboxWriter
 {
     /// <summary>
@@ -107,6 +108,7 @@ internal sealed partial class AuditOutboxWriter(
             if (identityType is null || identityType.GetTableName() != "AuditEnvelopeIdentities" ||
                 identityType.GetSchema() != outboxEntityType.GetSchema() || outboxEntityType.GetTableName() != "AuditOutbox")
                 throw new AuditOutboxAtomicityException("Mapped consumers must map both AuditOutbox and AuditEnvelopeIdentities in the configured audit schema.");
+            using var guard = placement?.Producer.BeginStaging(consumerCtx);
             written = await AddViaChangeTrackerAsync(consumerCtx, rows, cancellationToken);
             writeMode = "change-tracker";
         }

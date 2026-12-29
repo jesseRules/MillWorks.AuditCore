@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace MillWorks.AuditCore.Services.Sinks.Recovery;
 
-/// <summary>For split runtime EF contexts only. Verify the executing session inside the
+/// <summary>For split runtime commands only. Verify the executing session inside the
 /// command, including already open connections and fresh retry scopes. No metadata grants.</summary>
 internal sealed class DeliveryTargetInterceptor : DbCommandInterceptor
 {
@@ -19,7 +19,9 @@ internal sealed class DeliveryTargetInterceptor : DbCommandInterceptor
         _target = target;
     }
 
-    public override DbCommand CommandInitialized(CommandEndEventData eventData, DbCommand result)
+    public override DbCommand CommandInitialized(CommandEndEventData eventData, DbCommand result) => Guard(result);
+
+    internal DbCommand Guard(DbCommand result)
     {
         if (result is not SqlCommand command || command.CommandType != CommandType.Text)
             throw new AuditPublicationAuthorizationException();
