@@ -542,6 +542,9 @@ public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContext
             entity.HasIndex(static e => new { e.Status, e.NextRetryAt, e.LeaseExpiresAt, e.CreatedAt })
                 .HasDatabaseName("IX_AuditOutbox_Claimable");
 
+            entity.HasIndex(static e => new { e.Status, e.CompletedAt, e.Id })
+                .HasDatabaseName("IX_AuditOutbox_Status_CompletedAt_Id");
+
             if (isInMemory)
             {
                 // InMemory: property initializers handle defaults

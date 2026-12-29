@@ -870,6 +870,9 @@ namespace MillWorks.AuditCore.EntityFramework.Migrations
                         .IsUnique()
                         .HasDatabaseName("UX_AuditOutbox_IdempotencyKey");
 
+                    b.HasIndex("Status", "CompletedAt", "Id")
+                        .HasDatabaseName("IX_AuditOutbox_Status_CompletedAt_Id");
+
                     b.HasIndex("Status", "NextRetryAt", "LeaseExpiresAt", "CreatedAt")
                         .HasDatabaseName("IX_AuditOutbox_Claimable");
 

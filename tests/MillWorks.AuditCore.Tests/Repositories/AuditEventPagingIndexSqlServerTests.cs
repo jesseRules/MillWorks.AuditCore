@@ -172,6 +172,50 @@ public sealed class AuditEventPagingIndexSqlServerTests
         Assert.That(after.LogicalReads, Is.LessThan(rollback.LogicalReads / 2));
     }
 
+    [Test]
+    public async Task CompletedOutboxPageSeeksInCompletionOrderAndPreservesLookaheadOnRollback()
+    {
+        await Execute(_connection, """
+            CREATE TABLE audit.AuditOutbox (
+                Id uniqueidentifier NOT NULL PRIMARY KEY CLUSTERED,
+                Status int NOT NULL, CompletedAt datetimeoffset NULL, Payload char(256) NOT NULL);
+            WITH digit(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) AS d(n)),
+            numbers AS (SELECT TOP(20000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n
+                FROM digit a CROSS JOIN digit b CROSS JOIN digit c CROSS JOIN digit d CROSS JOIN digit e)
+            INSERT audit.AuditOutbox(Id, Status, CompletedAt, Payload)
+            SELECT NEWID(), CASE WHEN n%7=0 THEN 1 ELSE 2 END,
+                CASE WHEN n%11=0 THEN NULL ELSE DATEADD(second,CONVERT(int,n/10),
+                    CONVERT(datetimeoffset,'2026-01-01T00:00:00Z')) END, 'data' FROM numbers;
+            """);
+        const string page = """
+            SELECT TOP (501) Id FROM audit.AuditOutbox
+            WHERE Status = 2 AND CompletedAt < '2026-01-01T00:25:00Z'
+            ORDER BY CompletedAt, Id;
+            """;
+        await using var context = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
+            .UseSqlServer(_connection).Options);
+        var assembly = context.GetService<IMigrationsAssembly>();
+        var type = assembly.Migrations.Single(x => x.Key.EndsWith("_IndexCompletedOutboxRetention",
+            StringComparison.Ordinal)).Value;
+        var migration = assembly.CreateMigration(type, context.Database.ProviderName!);
+        var generator = context.GetService<IMigrationsSqlGenerator>();
+        var before = await Measure(page);
+        foreach (var command in generator.Generate(migration.UpOperations, context.Model))
+            await Execute(_connection, command.CommandText);
+        var after = await Measure(page);
+        foreach (var command in generator.Generate(migration.DownOperations, context.Model))
+            await Execute(_connection, command.CommandText);
+        var rollback = await Measure(page);
+        TestContext.Out.WriteLine($"Logical reads before/indexed/rollback {before.LogicalReads}/{after.LogicalReads}/{rollback.LogicalReads}");
+        Assert.That(after.Ids, Has.Count.EqualTo(501));
+        Assert.That(after.Ids, Is.EqualTo(before.Ids));
+        Assert.That(rollback.Ids, Is.EqualTo(before.Ids));
+        Assert.That(after.Indexes, Does.Contain("IX_AuditOutbox_Status_CompletedAt_Id"));
+        Assert.That(rollback.Indexes, Does.Not.Contain("IX_AuditOutbox_Status_CompletedAt_Id"));
+        Assert.That(after.Sorts, Is.Zero);
+        Assert.That(after.LogicalReads, Is.LessThan(before.LogicalReads / 2));
+    }
+
     private sealed record Measurement(List<Guid> Ids, int? Count, int LogicalReads, int Sorts,
         string[] Indexes, long Milliseconds);
 
