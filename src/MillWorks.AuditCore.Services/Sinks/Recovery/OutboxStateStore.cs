@@ -42,7 +42,7 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
     internal static readonly TimeSpan VerificationRetention = TimeSpan.FromHours(24);
 
     internal async Task<OutboxOperationResult> ExecuteAsync(Guid operationId, string kind, object request,
-        Func<AuditDbContext, CancellationToken, Task<OutboxOperationResult>> mutate, CancellationToken ct,
+        Func<AuditCustodyDbContext, CancellationToken, Task<OutboxOperationResult>> mutate, CancellationToken ct,
         IAuditOutboxRecoveryPermit? commitPermit = null)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("Operation identity is required.", nameof(operationId));
@@ -50,12 +50,12 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
         // Never join a caller transaction whose eventual rollback would invalidate our receipt.
         using var ambient = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var strategyScope = scopes.CreateAsyncScope();
-        var strategy = strategyScope.ServiceProvider.GetRequiredService<AuditDbContext>().Database.CreateExecutionStrategy();
+        var strategy = OutboxStorage.Resolve(strategyScope.ServiceProvider).Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async _ =>
         {
             ct.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
+            var db = OutboxStorage.Resolve(scope.ServiceProvider);
             await using var transaction = await db.Database.BeginTransactionAsync(
                 db.Database.IsSqlServer() ? System.Data.IsolationLevel.ReadCommitted : System.Data.IsolationLevel.Serializable, ct);
             // Serialize only retries of this operation, not a GUID index gap shared with
@@ -106,7 +106,7 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
                 {
                     using var verifyDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     await using var verificationScope = scopes.CreateAsyncScope();
-                    var verifier = verificationScope.ServiceProvider.GetRequiredService<AuditDbContext>();
+                    var verifier = OutboxStorage.Resolve(verificationScope.ServiceProvider);
                     verifier.Database.SetCommandTimeout(5);
                     var receipt = await verifier.AuditOutboxOperations.AsNoTracking()
                         .SingleOrDefaultAsync(x => x.Id == operationId, verifyDeadline.Token);
@@ -123,7 +123,7 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
         }, ct);
     }
 
-    private static async Task<OutboxOperationResult> ReadReceiptAsync(AuditDbContext db, AuditOutboxOperation receipt,
+    private static async Task<OutboxOperationResult> ReadReceiptAsync(AuditCustodyDbContext db, AuditOutboxOperation receipt,
         string kind, string hash, CancellationToken ct)
     {
         if (receipt.Kind != kind || receipt.RequestHash != hash)
@@ -156,25 +156,25 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
     internal async Task<OutboxOperationResult?> VerifyAsync(Guid operationId, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
+        var db = OutboxStorage.Resolve(scope.ServiceProvider);
         var receipt = await db.AuditOutboxOperations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == operationId, ct);
         return receipt is null ? null : JsonSerializer.Deserialize<OutboxOperationResult>(receipt.ResultJson);
     }
 
-    private async Task<DateTimeOffset> NowAsync(AuditDbContext db, CancellationToken ct) => db.Database.IsSqlServer()
+    private async Task<DateTimeOffset> NowAsync(AuditCustodyDbContext db, CancellationToken ct) => db.Database.IsSqlServer()
         ? await db.Database.SqlQueryRaw<DateTimeOffset>("SELECT SYSDATETIMEOFFSET() AS [Value]").SingleAsync(ct)
         : clock.GetUtcNow();
 
-    private static string Table<T>(AuditDbContext db) where T : class
+    private static string Table<T>(AuditCustodyDbContext db) where T : class
     {
         var entity = db.Model.FindEntityType(typeof(T))!;
         return db.GetService<ISqlGenerationHelper>().DelimitIdentifier(entity.GetTableName()!, entity.GetSchema());
     }
 
-    private static IQueryable<AuditOutboxEntity> LockedRows(AuditDbContext db) => db.Database.IsSqlServer()
+    private static IQueryable<AuditOutboxEntity> LockedRows(AuditCustodyDbContext db) => db.Database.IsSqlServer()
         ? db.AuditOutbox.FromSqlRaw($"SELECT * FROM {Table<AuditOutboxEntity>(db)} WITH (UPDLOCK, ROWLOCK)").AsNoTracking()
         : db.AuditOutbox.AsNoTracking();
-    private static IQueryable<AuditOutboxFailureHandoff> LockedHandoffs(AuditDbContext db) => db.Database.IsSqlServer()
+    private static IQueryable<AuditOutboxFailureHandoff> LockedHandoffs(AuditCustodyDbContext db) => db.Database.IsSqlServer()
         ? db.AuditOutboxFailureHandoffs.FromSqlRaw($"SELECT * FROM {Table<AuditOutboxFailureHandoff>(db)} WITH (UPDLOCK, ROWLOCK)").AsNoTracking()
         : db.AuditOutboxFailureHandoffs.AsNoTracking();
     private static int BatchSize(int size) => size is > 0 and <= MaxBatchSize ? size

@@ -29,7 +29,7 @@ internal sealed class AuditOutboxRecovery(IOutboxStateStore state, IServiceScope
     {
         await using var permit = await PermitAsync(rowId, tenantId, null, AuditOutboxRecoveryAction.Inspect, cancellationToken);
         await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
+        var db = OutboxStorage.Resolve(scope.ServiceProvider);
         var row = await db.AuditOutbox.AsNoTracking().SingleOrDefaultAsync(x => x.Id == rowId &&
             x.FailureTenantId == tenantId && x.FailureCycleId != null, cancellationToken);
         if (row is null) return null;

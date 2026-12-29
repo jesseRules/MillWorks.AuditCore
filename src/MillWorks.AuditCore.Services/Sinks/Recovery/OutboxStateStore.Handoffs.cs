@@ -51,7 +51,7 @@ internal sealed partial class OutboxStateStore
     public async Task<bool> OwnsHandoffAsync(HandoffClaim claim, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<EntityFramework.Data.AuditDbContext>();
+        var db = OutboxStorage.Resolve(scope.ServiceProvider);
         return await db.AuditOutboxFailureHandoffs.AsNoTracking().AnyAsync(x => x.Id == claim.Id &&
             x.Status == AuditOutboxHandoffStatus.Dispatching && x.ClaimToken == claim.Token, ct);
     }

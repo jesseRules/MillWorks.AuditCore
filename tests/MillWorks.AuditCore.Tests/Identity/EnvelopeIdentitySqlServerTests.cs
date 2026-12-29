@@ -39,6 +39,19 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
     [OneTimeSetUp]
     public async Task CreateDisposableDatabase()
     {
+        await CreateEmptyAsync();
+        await using var db = Context();
+        await db.GetService<IMigrator>().MigrateAsync("20261016211640_RetainOutboxFailureSources");
+        var id = Guid.NewGuid();
+        db.AuditOutbox.Add(new AuditOutboxEntity { Id = id, EnvelopeJson = "{\"legacy\":true}", EnvelopeVersion = 1, IdempotencyKey = id });
+        await db.SaveChangesAsync();
+        await db.Database.MigrateAsync();
+        _upgradePreservedLegacyRow = (await db.AuditOutbox.AsNoTracking().SingleAsync()).EnvelopeJson == "{\"legacy\":true}" &&
+            await db.Set<AuditEnvelopeIdentity>().CountAsync() == 0;
+    }
+
+    private async Task CreateEmptyAsync()
+    {
         if (Environment.GetEnvironmentVariable("MILLWORKS_SQL_TESTS_ENABLED") != "1")
             Assert.Ignore("Enable disposable SQL tests on localhost:1435.");
         var builder = new SqlConnectionStringBuilder
@@ -58,14 +71,6 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         }
         builder.InitialCatalog = _database;
         _connection = builder.ConnectionString;
-        await using var db = Context();
-        await db.GetService<IMigrator>().MigrateAsync("20261016211640_RetainOutboxFailureSources");
-        var id = Guid.NewGuid();
-        db.AuditOutbox.Add(new AuditOutboxEntity { Id = id, EnvelopeJson = "{\"legacy\":true}", EnvelopeVersion = 1, IdempotencyKey = id });
-        await db.SaveChangesAsync();
-        await db.Database.MigrateAsync();
-        _upgradePreservedLegacyRow = (await db.AuditOutbox.AsNoTracking().SingleAsync()).EnvelopeJson == "{\"legacy\":true}" &&
-            await db.Set<AuditEnvelopeIdentity>().CountAsync() == 0;
     }
 
     [SetUp]
@@ -381,7 +386,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
     }
 
     private async Task Outbox(bool raw, IReadOnlyList<AuditEnvelope> envelopes, bool rollback = false,
-        IAuditExecutionContextSource? source = null)
+        IAuditExecutionContextSource? source = null, bool dedicated = false)
     {
         // Mapped acceptance precedes SaveChanges. A uniqueness/deadlock race aborts that
         // consumer attempt; retry the WHOLE transaction, never acknowledge a failed save.
@@ -389,7 +394,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         {
             try
             {
-                await using DbContext consumer = raw ? new BareContext(new DbContextOptionsBuilder<BareContext>().UseSqlServer(_connection).Options) : Context();
+                await using DbContext consumer = dedicated ? new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(_connection)) : raw ? new BareContext(new DbContextOptionsBuilder<BareContext>().UseSqlServer(_connection).Options) : Context();
                 await using var transaction = await consumer.Database.BeginTransactionAsync();
                 var accessor = new ConsumerDbContextAccessor();
                 var writer = new AuditOutboxWriter(accessor, Microsoft.Extensions.Options.Options.Create(new EntityFrameworkOptions()), NullLogger<AuditOutboxWriter>.Instance);

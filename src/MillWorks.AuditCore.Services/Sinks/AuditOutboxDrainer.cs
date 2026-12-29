@@ -123,6 +123,7 @@ public sealed class AuditOutboxDrainer(
     {
         var stopwatch = Stopwatch.StartNew();
         var opts = options.Value;
+        var split = OutboxStorage.SelectSplitProcessor(sp);
         var state = sp.GetRequiredService<IOutboxStateStore>();
         var claimed = await state.ClaimAsync(Guid.NewGuid(), Math.Min(opts.OutboxDrainerBatchSize,
             OutboxStateStore.MaxBatchSize), opts.OutboxDrainerLeaseDuration, ct);
@@ -147,7 +148,7 @@ public sealed class AuditOutboxDrainer(
         if (valid.Count != 0)
         {
             using var activity = ExecutionOrigin.StartDrain(valid.Select(row => row.Envelope));
-            var result = await sp.GetRequiredService<IAuditBatchProcessor>().ProcessBatchAsync(valid, ct);
+            var result = await (split ?? sp.GetRequiredService<IAuditBatchProcessor>()).ProcessBatchAsync(valid, ct);
             var expected = valid.Select(x => x.RowId).ToHashSet();
             if (result?.Outcomes is null || result.Outcomes.Any(x => x is null) || result.Outcomes.Count != expected.Count || result.Outcomes.Select(x => x.RowId).Distinct().Count() != expected.Count ||
                 result.Outcomes.Any(x => !expected.Contains(x.RowId) || !Enum.IsDefined(x.Status) ||
@@ -202,7 +203,7 @@ public sealed class AuditOutboxDrainer(
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            var auditCtx = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
+            var auditCtx = OutboxStorage.Resolve(scope.ServiceProvider);
 
             var (pending, inFlight, oldestAgeSeconds) = await ComputeQueueDepthAsync(auditCtx, now, ct);
             queueObserver.Update(pending, inFlight, oldestAgeSeconds);
@@ -223,7 +224,7 @@ public sealed class AuditOutboxDrainer(
     /// All three queries are index-backed aggregates that track no entities.
     /// </summary>
     internal static async Task<(long Pending, long InFlight, long OldestPendingAgeSeconds)> ComputeQueueDepthAsync(
-        AuditDbContext auditCtx, DateTimeOffset now, CancellationToken ct)
+        AuditCustodyDbContext auditCtx, DateTimeOffset now, CancellationToken ct)
     {
         var pending = await auditCtx.AuditOutbox
             .CountAsync(static o => o.Status == AuditOutboxStatus.Pending, ct);

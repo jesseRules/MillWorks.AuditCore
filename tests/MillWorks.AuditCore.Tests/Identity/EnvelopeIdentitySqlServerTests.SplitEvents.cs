@@ -130,6 +130,8 @@ public sealed partial class EnvelopeIdentitySqlServerTests
 
             await admin.Database.ExecuteSqlRawAsync("GRANT INSERT ON audit.AuditIntegrity TO fixture_delivery");
             var accepted = await Deliver(rows, RowStatus.Succeeded);
+            var comparison = new CustodyReconciliation(new CustodyEvidenceRepository(local, admin));
+            Assert.That((await comparison.CompareAsync(tenant, ids, default)).Values, Is.All.EqualTo(CustodyFinding.AwaitingAcknowledgement));
             var replay = await Deliver(rows, RowStatus.Duplicate);
             var foreign = new ClaimedOutboxRow
             {
@@ -141,6 +143,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             var applied = await state.ApplyAsync(Guid.NewGuid(), claims.Select(x =>
                 new OutboxChange(x.Id, x.Token, AuditOutboxStatus.Completed)).ToArray(), default);
             Assert.That(applied.Applied, Is.EquivalentTo(claims.Select(x => x.Id)));
+            Assert.That((await comparison.CompareAsync(tenant, ids, default)).Values, Is.All.EqualTo(CustodyFinding.Matched));
             Assert.That(await local.AuditEvents.AnyAsync(), Is.False);
             Assert.That(await local.Set<AuditIntegrityEntity>().AnyAsync(), Is.False);
             Assert.That(await local.Set<AuditExecutionLinkEntity>().Where(x => x.Channel == "outbox" &&

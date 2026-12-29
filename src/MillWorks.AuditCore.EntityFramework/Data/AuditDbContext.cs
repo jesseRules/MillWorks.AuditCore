@@ -13,7 +13,7 @@ namespace MillWorks.AuditCore.EntityFramework.Data;
 /// <summary>
 /// Partial class for audit-related database configuration
 /// </summary>
-public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContextSource, IAuditProviderDispatchSource
+public partial class AuditDbContext : AuditCustodyDbContext, IAuditBypassable, IAuditContextSource, IAuditProviderDispatchSource
 {
     /// <summary>
     /// Thread-safe bypass flag using AsyncLocal for per-execution-context isolation
@@ -154,17 +154,6 @@ public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContext
     /// Durable outbox for pending integrity record creation in batched mode
     /// </summary>
     public virtual DbSet<AuditIntegrityWorkItemEntity> IntegrityWorkItems { get; set; } = null!;
-
-    /// <summary>
-    /// Transactional outbox for audit envelope handoff. Written by
-    /// <c>TransactionalOutboxSink</c> inside the consumer's transaction,
-    /// drained by <c>AuditOutboxDrainer</c> to the audit DbContext.
-    /// </summary>
-    public virtual DbSet<AuditOutboxEntity> AuditOutbox { get; set; } = null!;
-
-    public DbSet<AuditOutboxOperation> AuditOutboxOperations => Set<AuditOutboxOperation>();
-    public DbSet<AuditOutboxFailureHandoff> AuditOutboxFailureHandoffs => Set<AuditOutboxFailureHandoff>();
-    public DbSet<AuditOutboxResolution> AuditOutboxResolutions => Set<AuditOutboxResolution>();
 
     /// <summary>
     /// Saves changes with concurrency token preparation and audit interception.
@@ -515,54 +504,7 @@ public partial class AuditDbContext : DbContext, IAuditBypassable, IAuditContext
             }
         });
 
-        // AuditOutboxEntity configuration (transactional outbox for audit envelope handoff)
-        modelBuilder.Entity<AuditOutboxEntity>(entity =>
-        {
-            entity.ToTable("AuditOutbox", _schema);
-            entity.HasKey(static e => e.Id);
-
-            entity.Property(static e => e.Status)
-                .HasConversion<int>()
-                .HasDefaultValue(AuditOutboxStatus.Pending)
-                .HasSentinel((AuditOutboxStatus)0);
-
-            entity.Property(static e => e.EnvelopeVersion)
-                .HasDefaultValue(1);
-
-            entity.HasIndex(static e => e.CreatedAt)
-                .HasDatabaseName("IX_AuditOutbox_CreatedAt");
-
-            entity.HasIndex(static e => e.IdempotencyKey)
-                .IsUnique()
-                .HasDatabaseName("UX_AuditOutbox_IdempotencyKey");
-
-            entity.Property(static e => e.LeaseOwner)
-                .HasMaxLength(100);
-
-            entity.HasIndex(static e => new { e.Status, e.NextRetryAt, e.LeaseExpiresAt, e.CreatedAt })
-                .HasDatabaseName("IX_AuditOutbox_Claimable");
-
-            entity.HasIndex(static e => new { e.Status, e.CompletedAt, e.Id })
-                .HasDatabaseName("IX_AuditOutbox_Status_CompletedAt_Id");
-
-            if (isInMemory)
-            {
-                // InMemory: property initializers handle defaults
-            }
-            else if (isSqlite)
-            {
-                entity.Property(static e => e.CreatedAt)
-                    .HasDefaultValueSql("datetime('now')");
-            }
-            else
-            {
-                // SQL Server
-                entity.Property(static e => e.CreatedAt)
-                    .HasDefaultValueSql("GETUTCDATE()");
-            }
-        });
-
-        ConfigureOutboxRecovery(modelBuilder, isSqlite);
+        ConfigureCustody(modelBuilder, _schema, isSqlite, isInMemory);
 
         // SQLite does not understand SQL Server column types from [Column(TypeName)] attributes.
         // Override them to SQLite-compatible types.
