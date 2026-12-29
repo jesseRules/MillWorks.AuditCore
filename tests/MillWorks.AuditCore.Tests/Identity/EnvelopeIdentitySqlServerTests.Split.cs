@@ -53,7 +53,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             NullLogger<AuditEntityBatchWriter>.Instance);
         var processor = new ObservedProcessor(new SplitDeliveryProcessor(new DeliveryEvidenceRepository(local),
             new AuditBatchProcessor(writer, Mock.Of<IAuditEventBatchWriter>(),
-                TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance), [tenant], TestAuditWriteAuthorization.Instance));
+                TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance), [tenant], FixtureRoute, new FixtureDeliveryAuthority()));
         await using var services = new ServiceCollection().AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection))
             .AddSingleton(TimeProvider.System).AddSingleton<IOutboxStateStore, OutboxStateStore>()
             .AddSingleton<IAuditBatchProcessor>(processor).BuildServiceProvider();

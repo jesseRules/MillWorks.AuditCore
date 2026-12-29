@@ -5,13 +5,18 @@ using MillWorks.AuditCore.EntityFramework.Data;
 
 namespace MillWorks.AuditCore.Services.Sinks.Recovery;
 
+internal sealed record AuditInspectionTarget(string Server, string Catalog, string Principal)
+{
+    public override string ToString() => nameof(AuditInspectionTarget);
+}
+
 /// <summary>
 /// Read-only preflight for a quiescent, newly provisioned pair. Never use an empty
 /// observation as a lease, tenant grant, or permission to move existing history.
 /// </summary>
 internal sealed class SplitStoreInspectionRepository(AuditSourceDbContext source, AuditDbContext destination)
 {
-    internal async Task VerifyFreshPairAsync(string sourceCatalog, string destinationCatalog, CancellationToken ct)
+    internal async Task VerifyFreshPairAsync(AuditInspectionTarget sourceCatalog, AuditInspectionTarget destinationCatalog, CancellationToken ct)
     {
         if (!destination.Database.IsSqlServer())
             throw new InvalidOperationException("Separate audit custody requires SQL Server.");
@@ -36,11 +41,14 @@ internal sealed class SplitStoreInspectionRepository(AuditSourceDbContext source
         await RequireEmptyAsync(destination, ct);
     }
 
-    private static async Task CheckCatalogAsync(DbContext db, string expected, CancellationToken ct)
+    private static async Task CheckCatalogAsync(DbContext db, AuditInspectionTarget expected, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(expected);
-        var catalog = await db.Database.SqlQueryRaw<string>("""
-            SELECT DB_NAME() AS [Value]
+        ArgumentException.ThrowIfNullOrWhiteSpace(expected.Server);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expected.Catalog);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expected.Principal);
+        var actual = await db.Database.SqlQueryRaw<AuditInspectionTarget>("""
+            SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Server],
+                   DB_NAME() AS [Catalog], USER_NAME() AS [Principal]
             WHERE HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
               AND NOT EXISTS (
                 SELECT 1 FROM sys.security_predicates p
@@ -48,8 +56,8 @@ internal sealed class SplitStoreInspectionRepository(AuditSourceDbContext source
                 JOIN sys.tables t ON t.object_id = p.target_object_id
                 WHERE s.is_enabled = 1 AND t.schema_id = SCHEMA_ID(N'audit'))
             """).SingleOrDefaultAsync(ct);
-        if (!string.Equals(catalog, expected, StringComparison.Ordinal))
-            throw new InvalidOperationException("Audit catalog mismatch or incomplete visibility.");
+        if (actual != expected)
+            throw new InvalidOperationException("Audit inspection target mismatch or incomplete visibility.");
     }
 
     private static async Task RequireEmptyAsync(DbContext db, CancellationToken ct)

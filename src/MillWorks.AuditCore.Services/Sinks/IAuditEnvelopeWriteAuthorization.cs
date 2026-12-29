@@ -27,7 +27,12 @@ internal static class AuditEnvelopeWriteAuthority
         IAuditEnvelopeWriteAuthorization? authorization, IReadOnlyList<AuditEnvelope> envelopes, CancellationToken ct)
     {
         if (authorization is null) throw new AuditPublicationAuthorizationException();
-        var permit = await authorization.AcquireAsync(envelopes, ct);
+        return await RequireCurrentAsync(await authorization.AcquireAsync(envelopes, ct), ct);
+    }
+
+    internal static async ValueTask<IAuditEnvelopeWritePermit> RequireCurrentAsync(
+        IAuditEnvelopeWritePermit? permit, CancellationToken ct)
+    {
         if (permit is null) throw new AuditPublicationAuthorizationException();
         try { await permit.CheckCurrentAsync(ct); return permit; }
         catch { await permit.DisposeAsync(); throw; }

@@ -36,7 +36,11 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await using var destination = new AuditDbContext(new DbContextOptionsBuilder<AuditDbContext>()
                 .UseSqlServer(target._connection, sql => sql.MigrationsHistoryTable("__EFMigrationsHistory", "audit")).Options);
             var inspection = new SplitStoreInspectionRepository(local, destination);
-            Task Inspect() => inspection.VerifyFreshPairAsync(source._database, target._database, default);
+            var server = await local.Database.SqlQueryRaw<string>(
+                "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Value]").SingleAsync();
+            var expectedSource = new AuditInspectionTarget(server, source._database, "dbo");
+            var expectedDestination = new AuditInspectionTarget(server, target._database, "dbo");
+            Task Inspect() => inspection.VerifyFreshPairAsync(expectedSource, expectedDestination, default);
 
             await Assert.ThrowsAsync<InvalidOperationException>(Inspect);
             Assert.That(await local.Database.GetAppliedMigrationsAsync(), Is.Empty);
@@ -46,7 +50,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await destination.Database.MigrateAsync();
             await using var wrongHistory = target.Context();
             await Assert.ThrowsAsync<InvalidOperationException>(() => new SplitStoreInspectionRepository(local, wrongHistory)
-                .VerifyFreshPairAsync(source._database, target._database, default));
+                .VerifyFreshPairAsync(expectedSource, expectedDestination, default));
             var start = Stopwatch.GetTimestamp();
             await Inspect();
             var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -58,7 +62,11 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                 await fault.RollbackAsync();
             }
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                inspection.VerifyFreshPairAsync(target._database, source._database, default));
+                inspection.VerifyFreshPairAsync(expectedDestination, expectedSource, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                inspection.VerifyFreshPairAsync(expectedSource with { Server = "other-" + server }, expectedDestination, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                inspection.VerifyFreshPairAsync(expectedSource, expectedDestination with { Principal = "other" }, default));
 
             var tenant = Guid.NewGuid();
             var key = Guid.NewGuid();
@@ -192,7 +200,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                     new DeliveryEvidenceRepository(sp.GetRequiredService<AuditSourceDbContext>()),
                     new AuditBatchProcessor(new AuditEntityBatchWriter(sp.GetRequiredService<IServiceScopeFactory>(),
                         NullLogger<AuditEntityBatchWriter>.Instance), Mock.Of<IAuditEventBatchWriter>(),
-                        TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance), [tenant], TestAuditWriteAuthorization.Instance))
+                        TimeProvider.System, NullLogger<AuditBatchProcessor>.Instance), [tenant], FixtureRoute, new FixtureDeliveryAuthority()))
                 .BuildServiceProvider();
             var factory = services.GetRequiredService<IServiceScopeFactory>();
             using var observer = new AuditOutboxQueueObserver();

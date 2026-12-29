@@ -13,6 +13,32 @@ namespace MillWorks.AuditCore.Tests.Identity;
 
 public sealed partial class EnvelopeIdentitySqlServerTests
 {
+    private static readonly AuditDeliveryRoute FixtureRoute = new(Guid.NewGuid(), Guid.NewGuid());
+
+    private sealed class FixtureDeliveryAuthority : IAuditDeliveryAuthorization
+    {
+        public ValueTask<IAuditEnvelopeWritePermit> AcquireAsync(AuditDeliveryRoute route,
+            IReadOnlyList<AuditDeliveryItem> items, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (route != FixtureRoute || items.Count == 0 || items.Any(i => i.TenantId == Guid.Empty ||
+                i.RowId == Guid.Empty || i.LogicalId == Guid.Empty || string.IsNullOrEmpty(i.Fingerprint)))
+                throw new AuditPublicationAuthorizationException();
+            return ValueTask.FromResult<IAuditEnvelopeWritePermit>(new Permit());
+        }
+
+        private sealed class Permit : IAuditEnvelopeWritePermit
+        {
+            public ValueTask CheckCurrentAsync(CancellationToken ct)
+            {
+                ct.ThrowIfCancellationRequested();
+                return ValueTask.CompletedTask;
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
     [Test]
     public async Task SplitAuthorityRejectsUntrustedFirstDeliveryAndStaleReplay()
     {
@@ -35,7 +61,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         var other = rows.Single(x => x != valid);
         var writer = new Mock<IAuditBatchProcessor>(MockBehavior.Strict);
         var evidence = new DeliveryEvidenceRepository(db);
-        var delivery = new SplitDeliveryProcessor(evidence, writer.Object, [tenant], TestAuditWriteAuthorization.Instance);
+        var delivery = new SplitDeliveryProcessor(evidence, writer.Object, [tenant], FixtureRoute, new FixtureDeliveryAuthority());
         ClaimedOutboxRow Change(AuditEnvelope envelope, string? token) => new()
         {
             RowId = valid.RowId, LeaseToken = token, AttemptCount = 0, CreatedAt = valid.CreatedAt, Envelope = envelope
@@ -50,8 +76,13 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             Assert.That(outcome.ErrorMessage, Is.EqualTo("delivery_not_authorized"));
         }
 
+        Assert.Throws<AuditPublicationAuthorizationException>(() => new AuditDeliveryRoute(Guid.Empty, Guid.NewGuid()));
+        Assert.Throws<AuditPublicationAuthorizationException>(() => new AuditDeliveryRoute(tenant, tenant));
+        var reversed = new AuditDeliveryRoute(FixtureRoute.DestinationId, FixtureRoute.SourceId);
+        var misdirected = new SplitDeliveryProcessor(evidence, writer.Object, [tenant], reversed, new FixtureDeliveryAuthority());
+        await Assert.ThrowsAsync<AuditPublicationAuthorizationException>(() => misdirected.ProcessBatchAsync([valid], default));
         await Denied(delivery, other);
-        await Denied(new SplitDeliveryProcessor(evidence, writer.Object, [], TestAuditWriteAuthorization.Instance), valid);
+        await Denied(new SplitDeliveryProcessor(evidence, writer.Object, [], FixtureRoute, new FixtureDeliveryAuthority()), valid);
         await Denied(delivery, Change(valid.Envelope, null));
         await Denied(delivery, Change(valid.Envelope, Guid.NewGuid().ToString("N")));
         await Denied(delivery, Change(valid.Envelope with { ExplicitEventId = Guid.NewGuid() }, valid.LeaseToken));
@@ -64,9 +95,10 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         await Assert.CatchAsync<OperationCanceledException>(() => delivery.ProcessBatchAsync(rows, cancelled.Token));
         var revoked = new Mock<IAuditEnvelopeWritePermit>();
         revoked.Setup(x => x.CheckCurrentAsync(default)).ThrowsAsync(new AuditPublicationAuthorizationException());
-        var authority = new Mock<IAuditEnvelopeWriteAuthorization>();
-        authority.Setup(x => x.AcquireAsync(It.IsAny<IReadOnlyList<AuditEnvelope>>(), default)).ReturnsAsync(revoked.Object);
-        var withdrawn = new SplitDeliveryProcessor(evidence, writer.Object, [tenant], authority.Object);
+        var authority = new Mock<IAuditDeliveryAuthorization>();
+        authority.Setup(x => x.AcquireAsync(FixtureRoute, It.Is<IReadOnlyList<AuditDeliveryItem>>(items => items.Count == 1 &&
+            items[0].RowId == valid.RowId && items[0].LogicalId == allowed.ExplicitEventId && items[0].TenantId == tenant), default)).ReturnsAsync(revoked.Object);
+        var withdrawn = new SplitDeliveryProcessor(evidence, writer.Object, [tenant], FixtureRoute, authority.Object);
         await Assert.ThrowsAsync<AuditPublicationAuthorizationException>(() => withdrawn.ProcessBatchAsync([valid], default));
         revoked.Verify(x => x.DisposeAsync(), Times.Once);
         writer.VerifyNoOtherCalls();

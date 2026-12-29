@@ -9,7 +9,7 @@ namespace MillWorks.AuditCore.Services.Sinks.Processing;
 /// through dispatch. No default registration, ambient user, payload-selected route or shared-mode fallback.
 /// </summary>
 internal sealed class SplitDeliveryProcessor(DeliveryEvidenceRepository source, IAuditBatchProcessor destination,
-    IEnumerable<Guid> grantedTenants, IAuditEnvelopeWriteAuthorization deliveryAuthority) : IAuditBatchProcessor
+    IEnumerable<Guid> grantedTenants, AuditDeliveryRoute route, IAuditDeliveryAuthorization deliveryAuthority) : IAuditBatchProcessor
 {
     private readonly FrozenSet<Guid> _tenants = grantedTenants.Where(x => x != Guid.Empty).ToFrozenSet();
 
@@ -22,6 +22,7 @@ internal sealed class SplitDeliveryProcessor(DeliveryEvidenceRepository source, 
             rows.Select(x => x.RowId).Distinct().Count() != rows.Count)
             throw new AuditBatchContractException("Split delivery requires unique bounded claims.");
 
+        if (route is null || deliveryAuthority is null) throw new AuditPublicationAuthorizationException();
         var candidates = rows.Where(x => x.Envelope.GovernanceIdentity is { } identity &&
             _tenants.Contains(identity.TenantId) && !string.IsNullOrWhiteSpace(x.LeaseToken)).ToArray();
         var evidence = candidates.Length == 0 ? new Dictionary<Guid, DeliveryEvidence>() :
@@ -43,8 +44,13 @@ internal sealed class SplitDeliveryProcessor(DeliveryEvidenceRepository source, 
             cancellationToken.ThrowIfCancellationRequested();
             // The host supplies a delivery-specific permit, distinct from producer authorization.
             // Permit failure leaves the claims recoverable without an acknowledgement.
-            await using var permit = await AuditEnvelopeWriteAuthority.AcquireAsync(deliveryAuthority,
-                verified.Select(x => x.Envelope).ToArray(), cancellationToken);
+            var items = verified.Select(row =>
+            {
+                var proof = evidence[row.RowId];
+                return new AuditDeliveryItem(proof.Tenant, row.RowId, proof.Key, proof.Kind, proof.Version, proof.Fingerprint);
+            }).ToArray();
+            await using var permit = await AuditEnvelopeWriteAuthority.RequireCurrentAsync(
+                await deliveryAuthority.AcquireAsync(route, Array.AsReadOnly(items), cancellationToken), cancellationToken);
             var result = await destination.ProcessBatchAsync(verified, cancellationToken);
             await permit.CheckCurrentAsync(cancellationToken);
             outcomes.AddRange(result.Outcomes);

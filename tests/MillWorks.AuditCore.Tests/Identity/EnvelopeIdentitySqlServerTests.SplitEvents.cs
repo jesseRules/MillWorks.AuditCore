@@ -82,14 +82,14 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             {
                 await using var wrong = destination.Context();
                 var wrongRoute = new SplitDeliveryProcessor(new DeliveryEvidenceRepository(wrong), processor,
-                    [tenant], TestAuditWriteAuthorization.Instance);
+                    [tenant], FixtureRoute, new FixtureDeliveryAuthority());
                 var rejected = await wrongRoute.ProcessBatchAsync(input, default);
                 Assert.That(rejected.Outcomes.Select(x => x.Status), Is.All.EqualTo(RowStatus.Failed));
             }
 
             // The conflict control deliberately probes the underlying destination ledger.
             IAuditBatchProcessor delivery = expected == RowStatus.Failed ? processor :
-                new SplitDeliveryProcessor(new DeliveryEvidenceRepository(local), processor, [tenant], TestAuditWriteAuthorization.Instance);
+                new SplitDeliveryProcessor(new DeliveryEvidenceRepository(local), processor, [tenant], FixtureRoute, new FixtureDeliveryAuthority());
             var started = Stopwatch.GetTimestamp();
             var result = await delivery.ProcessBatchAsync(input, default);
             var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
