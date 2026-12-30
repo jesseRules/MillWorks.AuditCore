@@ -364,15 +364,61 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await using var scope = services.CreateAsyncScope();
             var start = Stopwatch.GetTimestamp();
             Assert.That(await drainer.DrainBatchAsync(scope.ServiceProvider, default), Is.EqualTo(2));
-            TestContext.WriteLine($"Mixed drain rcsi={rcsi} elapsed_ms={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2}");
+            TestContext.Progress.WriteLine($"Mixed drain rcsi={rcsi} elapsed_ms={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2}");
             Assert.That(await drainer.DrainBatchAsync(scope.ServiceProvider, default), Is.Zero);
-            var statuses = await local.AuditOutbox.Select(x => new { x.IdempotencyKey, x.Status, x.FailureTenantId, x.FailureCycleId })
+            var statuses = await local.AuditOutbox.Select(x => new { x.Id, x.IdempotencyKey, x.Status, x.FailureTenantId, x.FailureCycleId })
                 .ToDictionaryAsync(x => x.IdempotencyKey);
             Assert.That(statuses[globalChange.EnvelopeId].FailureTenantId, Is.Null);
             Assert.That(statuses[globalChange.EnvelopeId].FailureCycleId, Is.Not.Null);
             Assert.That(statuses[globalChange.EnvelopeId].Status, Is.EqualTo(AuditOutboxStatus.Failed));
             Assert.That(statuses[scoped.EnvelopeId].Status, Is.EqualTo(AuditOutboxStatus.Completed));
             Assert.That(await local.Set<AuditEnvelopeIdentity>().CountAsync(x => x.TenantId == null), Is.EqualTo(1));
+            var failed = statuses[globalChange.EnvelopeId];
+            var authority = new Mock<IAuditOutboxRecoveryAuthorization>();
+            var permit = new Mock<IAuditOutboxRecoveryPermit>();
+            permit.SetupGet(x => x.ActorId).Returns("automated:quarantine");
+            authority.Setup(x => x.AcquireAsync(It.Is<AuditOutboxRecoveryTarget>(t => t.RowId == failed.Id && t.TenantId == null),
+                It.IsAny<AuditOutboxRecoveryAction>(), default)).ReturnsAsync(permit.Object);
+            var state = services.GetRequiredService<IOutboxStateStore>();
+            var recovery = new AuditOutboxRecovery(state, services.GetRequiredService<IServiceScopeFactory>(), authority.Object);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => recovery.InspectAsync(failed.Id, tenant));
+            var summary = await recovery.InspectAsync(failed.Id, null);
+            Assert.That(summary!.TenantId, Is.Null);
+            Assert.That(summary.FailureCycleId, Is.EqualTo(failed.FailureCycleId));
+            Assert.That(summary.PendingProjections, Is.EqualTo(1));
+            Assert.That(summary.DeliveredProjections, Is.Zero);
+            Assert.That(summary.Resolved, Is.False);
+
+            // Keep the guarded connection open across reads for per-call SqlClient counters.
+            var guarded = scope.ServiceProvider.GetRequiredService<AuditSourceDbContext>();
+            await guarded.Database.OpenConnectionAsync();
+            var session = (SqlConnection)guarded.Database.GetDbConnection();
+            await using var measured = new ServiceCollection().AddSingleton(services.GetRequiredService<OutboxStorage>())
+                .AddSingleton(guarded).BuildServiceProvider();
+            var instrumented = new AuditOutboxRecovery(state, measured.GetRequiredService<IServiceScopeFactory>(), authority.Object);
+            session.StatisticsEnabled = true;
+            for (var pass = 1; pass <= 2; pass++)
+            {
+                session.ResetStatistics();
+                start = Stopwatch.GetTimestamp();
+                var actual = await instrumented.InspectAsync(failed.Id, null);
+                var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var stats = session.RetrieveStatistics();
+                Assert.That(actual, Is.EqualTo(summary));
+                Assert.That(stats["ServerRoundtrips"], Is.EqualTo(1));
+                TestContext.Progress.WriteLine($"QUARANTINE rcsi={rcsi} pass={pass} ms={elapsed:F3} " +
+                    $"trips={stats["ServerRoundtrips"]} bytes={stats["BytesReceived"]}");
+            }
+            session.StatisticsEnabled = false;
+            var cycle = summary.FailureCycleId;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                recovery.ReplayAsync(Guid.NewGuid(), failed.Id, null, cycle, "fixture"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                recovery.SkipAsync(Guid.NewGuid(), failed.Id, null, cycle, "fixture"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                recovery.CleanupAsync(Guid.NewGuid(), failed.Id, null, cycle));
+            Assert.That(await recovery.InspectAsync(failed.Id, null), Is.EqualTo(summary));
+            Assert.That(await local.AuditOutboxResolutions.AnyAsync(), Is.False);
             await using var destination = Context();
             Assert.That(await destination.AuditLogs.Select(x => x.EnvelopeId).SingleAsync(), Is.EqualTo(scoped.EnvelopeId));
             Assert.That(await destination.Set<AuditEnvelopeIdentity>().Select(x => x.TenantId).SingleAsync(), Is.EqualTo(tenant));

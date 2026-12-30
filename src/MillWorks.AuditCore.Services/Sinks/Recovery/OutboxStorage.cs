@@ -57,7 +57,7 @@ internal sealed class OutboxStorage
             sp.GetRequiredService<AuditBatchProcessor>(), allowed, route, sp.GetRequiredService<IAuditDeliveryAuthorization>()));
     }
 
-    private static bool Separate(IServiceProvider provider)
+    internal static bool Separate(IServiceProvider provider)
     {
         var registrations = provider.GetRequiredService<IServiceProviderIsService>();
         var split = registrations.IsService(typeof(OutboxStorage));

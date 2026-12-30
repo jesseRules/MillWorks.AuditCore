@@ -409,6 +409,35 @@ public sealed partial class OutboxOwnershipTests(string provider, bool rcsi)
     }
 
     [Test]
+    public async Task FailureInspectionPreservesCountsAcrossCyclesAndMissingHandoffs()
+    {
+        var failed = await Fail();
+        await using var scope = _services.CreateAsyncScope();
+        var recovery = scope.ServiceProvider.GetRequiredService<IAuditOutboxRecovery>();
+        var original = await recovery.InspectAsync(failed.Id, _tenant);
+        Assert.That(original!.PendingProjections, Is.EqualTo(1));
+        Assert.That(original.DeliveredProjections, Is.Zero);
+        Assert.That(await recovery.InspectAsync(failed.Id, null), Is.Null);
+        await using var db = Db();
+        foreach (var status in new[] { AuditOutboxHandoffStatus.Delivered, AuditOutboxHandoffStatus.Dispatching,
+                     AuditOutboxHandoffStatus.Suppressed })
+        {
+            db.AuditOutboxFailureHandoffs.Add(new AuditOutboxFailureHandoff
+            {
+                Id = Guid.NewGuid(), OutboxRowId = failed.Id, FailureCycleId = Guid.NewGuid(),
+                TenantId = _tenant, EnvelopeJson = failed.EnvelopeJson, ReasonCode = "fixture",
+                CreatedAt = DateTimeOffset.UtcNow, Status = status
+            });
+        }
+        await db.SaveChangesAsync();
+        Assert.That(await recovery.InspectAsync(failed.Id, _tenant),
+            Is.EqualTo(original with { PendingProjections = 2, DeliveredProjections = 1 }));
+        await db.AuditOutboxFailureHandoffs.Where(x => x.OutboxRowId == failed.Id).ExecuteDeleteAsync();
+        Assert.That(await recovery.InspectAsync(failed.Id, _tenant),
+            Is.EqualTo(original with { PendingProjections = 0 }));
+    }
+
+    [Test]
     public async Task RecoveryRejectsUnauthorizedCrossTenantExpiredAndStaleCycleRequests()
     {
         var source = await Fail(); var row = await Row(source.Id);
