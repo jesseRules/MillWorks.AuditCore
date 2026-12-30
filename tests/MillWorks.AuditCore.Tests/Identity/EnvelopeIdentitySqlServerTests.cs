@@ -78,7 +78,18 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
     {
         _gate = null;
         await using var db = Context();
-        await db.Database.ExecuteSqlRawAsync("DELETE FROM [audit].[AuditExecutionLinks]; DELETE FROM [audit].[AuditEnvelopeIdentities]; DELETE FROM [audit].[AuditOutbox]; DELETE FROM [audit].[AuditEvents]; DELETE FROM [audit].[AuditLogSubjectLinks]; DELETE FROM [audit].[AuditLogs];");
+        if (!_created) throw new InvalidOperationException("Reset requires this fixture's disposable database.");
+        await db.Database.ExecuteSqlRawAsync("""
+            DELETE FROM [audit].[AuditOutboxFailureHandoffs];
+            DELETE FROM [audit].[AuditOutboxResolutions];
+            DELETE FROM [audit].[AuditOutboxOperations];
+            DELETE FROM [audit].[AuditExecutionLinks];
+            DELETE FROM [audit].[AuditEnvelopeIdentities];
+            DELETE FROM [audit].[AuditOutbox];
+            DELETE FROM [audit].[AuditEvents];
+            DELETE FROM [audit].[AuditLogSubjectLinks];
+            DELETE FROM [audit].[AuditLogs];
+            """);
     }
 
     [OneTimeTearDown]
