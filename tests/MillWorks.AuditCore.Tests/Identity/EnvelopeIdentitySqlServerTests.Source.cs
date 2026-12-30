@@ -327,4 +327,59 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         }
         finally { await source.DropDisposableDatabase(); }
     }
+
+    [Test]
+    public async Task DedicatedSourceTenantGrantCannotDeliverGlobalNeighbor()
+    {
+        var source = new EnvelopeIdentitySqlServerTests(rcsi);
+        try
+        {
+            await source.CreateEmptyAsync();
+            await using var local = new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(source._connection));
+            await new AuditSourceSchemaRepository(local).EnsureProvisionedAsync(default);
+            var server = await local.Database.SqlQueryRaw<string>(
+                "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Value]").SingleAsync();
+            var scoped = Event() with
+            {
+                Kind = AuditEnvelopeKind.EntityChange, ExplicitEventId = null, EventType = null, EntityId = Guid.NewGuid()
+            };
+            var globalChange = scoped with { EnvelopeId = Guid.NewGuid(), EntityId = Guid.NewGuid(), GovernanceIdentity = null };
+            var tenant = scoped.GovernanceIdentity!.TenantId;
+            await source.Outbox(false, [globalChange, scoped], dedicated: true);
+            var origin = new AuditDeliveryEndpoint(FixtureRoute.SourceId, server, source._database, "dbo");
+            var target = new AuditDeliveryEndpoint(FixtureRoute.DestinationId, server, _database, "dbo");
+            using var revocation = new CancellationTokenSource();
+            var grant = new AuditDeliveryGrant(origin, target, [(tenant, scoped.Kind)],
+                DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5), revocation.Token);
+            await using var services = new ServiceCollection().AddLogging()
+                .AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection))
+                .AddSingleton(TimeProvider.System).AddSingleton<IOutboxStateStore, OutboxStateStore>()
+                .AddScoped<IAuditEntityBatchWriter, AuditEntityBatchWriter>()
+                .AddSingleton(Mock.Of<IAuditEventBatchWriter>())
+                .AddSplitAuditDelivery(source._connection, origin, target, [tenant], _ => grant)
+                .BuildServiceProvider();
+            using var observer = new AuditOutboxQueueObserver();
+            using var drainer = new AuditOutboxDrainer(services.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<AuditOutboxDrainer>.Instance, Options.Create(new SecurityOptions { OutboxDrainerBatchSize = 2 }), observer);
+            await using var scope = services.CreateAsyncScope();
+            var start = Stopwatch.GetTimestamp();
+            Assert.That(await drainer.DrainBatchAsync(scope.ServiceProvider, default), Is.EqualTo(2));
+            TestContext.WriteLine($"Mixed drain rcsi={rcsi} elapsed_ms={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2}");
+            Assert.That(await drainer.DrainBatchAsync(scope.ServiceProvider, default), Is.Zero);
+            var statuses = await local.AuditOutbox.Select(x => new { x.IdempotencyKey, x.Status, x.FailureTenantId, x.FailureCycleId })
+                .ToDictionaryAsync(x => x.IdempotencyKey);
+            Assert.That(statuses[globalChange.EnvelopeId].FailureTenantId, Is.Null);
+            Assert.That(statuses[globalChange.EnvelopeId].FailureCycleId, Is.Not.Null);
+            Assert.That(statuses[globalChange.EnvelopeId].Status, Is.EqualTo(AuditOutboxStatus.Failed));
+            Assert.That(statuses[scoped.EnvelopeId].Status, Is.EqualTo(AuditOutboxStatus.Completed));
+            Assert.That(await local.Set<AuditEnvelopeIdentity>().CountAsync(x => x.TenantId == null), Is.EqualTo(1));
+            await using var destination = Context();
+            Assert.That(await destination.AuditLogs.Select(x => x.EnvelopeId).SingleAsync(), Is.EqualTo(scoped.EnvelopeId));
+            Assert.That(await destination.Set<AuditEnvelopeIdentity>().Select(x => x.TenantId).SingleAsync(), Is.EqualTo(tenant));
+        }
+        finally
+        {
+            await source.DropDisposableDatabase();
+        }
+    }
 }
