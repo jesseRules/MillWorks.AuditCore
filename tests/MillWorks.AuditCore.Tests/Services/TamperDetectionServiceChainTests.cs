@@ -84,6 +84,30 @@ public sealed class TamperDetectionServiceChainTests
     }
 
     [Test]
+    public async Task LoadedTenantLink_RequiresAuthenticatedMatchingEventAndTenantWithoutReadingAgain()
+    {
+        var tenant = Guid.NewGuid();
+        var repository = CreateRepositoryMock(out _, out var added);
+        var service = CreateService(repository.Object);
+        var row = new AuditEventEntity { EventId = Guid.NewGuid(), TenantId = tenant, EventType = "Fixture" };
+        await service.CreateIntegrityRecordAsync(new AuditIntegrityDto
+        {
+            EventId = row.EventId, TenantId = tenant, EventType = row.EventType, InsertedDate = row.InsertedDate,
+            UserId = row.UserId, User = row.User, JsonData = row.JsonData
+        });
+        var proof = added.Single();
+        repository.Invocations.Clear();
+        Assert.That(await service.VerifyLoadedTenantLinkAsync(tenant, row, proof), Is.True);
+        Assert.That(await service.VerifyLoadedTenantLinkAsync(Guid.NewGuid(), row, proof), Is.False);
+        row.EventType = "Changed";
+        Assert.That(await service.VerifyLoadedTenantLinkAsync(tenant, row, proof), Is.False);
+        row.EventType = "Fixture";
+        proof.HmacSignature = null;
+        Assert.That(await service.VerifyLoadedTenantLinkAsync(tenant, row, proof), Is.False);
+        Assert.That(repository.Invocations, Is.Empty);
+    }
+
+    [Test]
     public async Task SingleAppend_LocksAndReadsOnlyTheEventsChain()
     {
         var tenant = Guid.NewGuid();

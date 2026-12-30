@@ -587,6 +587,25 @@ public sealed class TamperDetectionService : ITamperDetectionService, IAuditEven
         return await VerifyStoredIntegrityAsync(auditEvent, recordAlert: false, cancellationToken);
     }
 
+    /// <summary>
+    /// Verify a tenant link already loaded under the caller's transaction, without another
+    /// repository read or alert write. Requires chain-bound authentication. The caller is
+    /// responsible for authorizing the tenant and checking ordering between adjacent links.
+    /// </summary>
+    public async Task<bool> VerifyLoadedTenantLinkAsync(Guid tenantId, AuditEventEntity auditEvent,
+        AuditIntegrityEntity integrity, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (tenantId == Guid.Empty || auditEvent.TenantId != tenantId || integrity.ChainId != tenantId ||
+            auditEvent.EventId == Guid.Empty || integrity.EventId != auditEvent.EventId ||
+            auditEvent.InsertedDate == null || integrity.SequenceNumber < 1 ||
+            integrity.AlgorithmVersion < AuditCanonicalizer.ChainBoundVersion ||
+            integrity.AlgorithmVersion > AuditCanonicalizer.CurrentVersion ||
+            string.IsNullOrWhiteSpace(integrity.HmacSignature) || string.IsNullOrWhiteSpace(integrity.HmacKeyId))
+            return false;
+        return await VerifyIntegrityAsync(auditEvent, integrity, recordAlert: false, cancellationToken) is null;
+    }
+
     private async Task<bool> VerifyStoredIntegrityAsync(AuditEventEntity auditEvent, bool recordAlert,
         CancellationToken cancellationToken)
     {
