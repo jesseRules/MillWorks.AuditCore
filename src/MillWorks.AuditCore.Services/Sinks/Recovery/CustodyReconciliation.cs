@@ -10,7 +10,7 @@ namespace MillWorks.AuditCore.Services.Sinks.Recovery;
 internal enum CustodyFinding { Matched, PendingWithoutReceipt, AwaitingAcknowledgement, CompletedWithoutReceipt, FailedSource, Conflict, Unverified }
 
 /// <summary>Read-only, tenant-bound comparison of selected logical keys. No automatic repairs or delivery decisions.</summary>
-internal sealed class CustodyReconciliation(CustodyEvidenceRepository evidence)
+internal sealed partial class CustodyReconciliation(CustodyEvidenceRepository evidence)
 {
     internal async Task<Dictionary<Guid, CustodyFinding>> CompareAsync(Guid tenant, Guid[] keys, CancellationToken ct)
     {
@@ -81,7 +81,7 @@ internal sealed record DestinationReceipt(Guid Key, AuditEnvelopeKind Kind, int 
 }
 
 /// <summary>Query each catalog separately. Tenant orphans and removed payloads are never treated as verified.</summary>
-internal sealed class CustodyEvidenceRepository(AuditCustodyDbContext source, AuditDbContext destination)
+internal sealed partial class CustodyEvidenceRepository(AuditCustodyDbContext source, AuditDbContext destination)
 {
     internal Task<List<SourceReceipt>> SourceAsync(Guid tenant, Guid[] keys, CancellationToken ct) =>
         (from receipt in source.Set<AuditEnvelopeIdentity>().AsNoTracking()
