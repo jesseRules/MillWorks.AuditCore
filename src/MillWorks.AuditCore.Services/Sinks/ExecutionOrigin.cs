@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using System.Text.Json.Serialization;
 using MillWorks.AuditCore.Abstractions.Diagnostics;
 using MillWorks.AuditCore.Abstractions.Models;
 
@@ -14,13 +16,40 @@ internal static class ExecutionOrigin
         return origin == envelope.Execution ? envelope : envelope with { Execution = origin };
     }
 
-    internal static string Serialize(AuditEnvelope envelope, JsonSerializerOptions options)
+    // Private, write-only queue contract. The normal serializer and validator must
+    // keep ignoring caller-supplied execution metadata. Restore validates it separately.
+    private static readonly JsonSerializerOptions OutboxJson = CreateOutboxJson();
+
+    private static JsonSerializerOptions CreateOutboxJson()
     {
-        if (envelope.Execution is null) return JsonSerializer.Serialize(envelope, options);
-        var payload = JsonSerializer.SerializeToNode(envelope, options)!.AsObject();
-        payload["execution"] = JsonSerializer.SerializeToNode(envelope.Execution, options);
-        return payload.ToJsonString(options);
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(static type =>
+        {
+            if (type.Type != typeof(AuditEnvelope)) return;
+            type.Properties.Single(p => p.Name == "occurredAt").CustomConverter = new QueueTimestamp();
+            var ignored = type.Properties.SingleOrDefault(p => p.Name == "execution");
+            if (ignored != null) type.Properties.Remove(ignored);
+            var execution = type.CreateJsonPropertyInfo(typeof(AuditExecutionContext), "execution");
+            execution.Get = static instance => ((AuditEnvelope)instance).Execution;
+            execution.ShouldSerialize = static (_, value) => value != null;
+            type.Properties.Add(execution);
+        });
+        return new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, TypeInfoResolver = resolver };
     }
+
+    // Version 2 with an origin re-emitted the timestamp as JSON text, including
+    // escaping the positive offset sign. Keep the framework's exact time precision.
+    private sealed class QueueTimestamp : JsonConverter<DateTimeOffset>
+    {
+        public override void Write(Utf8JsonWriter writer, DateTimeOffset value, JsonSerializerOptions options) =>
+            JsonSerializer.SerializeToElement(value).WriteTo(writer);
+
+        public override DateTimeOffset Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            reader.GetDateTimeOffset();
+    }
+
+    internal static string Serialize(AuditEnvelope envelope) => JsonSerializer.Serialize(envelope,
+        envelope.Execution is null ? Recovery.QueuedEnvelopeValidator.Json : OutboxJson);
 
     internal static AuditEnvelope Restore(AuditEnvelope envelope, JsonElement payload)
     {

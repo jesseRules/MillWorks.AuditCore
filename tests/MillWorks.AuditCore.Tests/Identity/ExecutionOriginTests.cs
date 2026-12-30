@@ -35,7 +35,7 @@ public sealed class ExecutionOriginTests
         Assert.That(origin, Is.Not.Null);
         var source = new Source(origin!);
         var bound = ExecutionOrigin.Bind(change, source);
-        var payload = ExecutionOrigin.Serialize(bound, QueuedEnvelopeValidator.Json);
+        var payload = ExecutionOrigin.Serialize(bound);
         var restored = QueuedEnvelopeValidator.Read(payload, TransactionalOutboxSink.CurrentEnvelopeVersion);
         Assert.That(restored.Execution, Is.EqualTo(origin));
         Assert.That(AuditEnvelopeContent.Fingerprint(restored), Is.EqualTo(AuditEnvelopeContent.Fingerprint(change)));
@@ -43,8 +43,28 @@ public sealed class ExecutionOriginTests
         Assert.That(ExecutionOrigin.Bind(restored, null).Execution, Is.Null);
         Assert.That(ExecutionOrigin.Bind(change with { GovernanceIdentity = new(Guid.NewGuid()) }, source).Execution, Is.Null);
         Assert.That(ExecutionOrigin.Bind(change with { GovernanceIdentity = null }, source).Execution, Is.Null);
-        Assert.That(ExecutionOrigin.Serialize(change, QueuedEnvelopeValidator.Json), Does.Not.Contain("\"execution\""));
+        Assert.That(ExecutionOrigin.Serialize(change), Does.Not.Contain("\"execution\""));
         Assert.That(JsonSerializer.Serialize(bound), Does.Not.Contain("invoice.edit"));
+    }
+
+    [TestCase(null, 0, 0)]
+    [TestCase(Parent, 330, 1234567)]
+    [TestCase(Parent, -360, 1200000)]
+    public void QueueWriterPreservesVersionTwoBytes(string? traceParent, int offset, int ticks)
+    {
+        var origin = AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "invoice.edit", traceParent)!;
+        var plain = Change() with
+        {
+            OccurredAt = new DateTimeOffset(2026, 12, 30, 10, 11, 12, TimeSpan.FromMinutes(offset)).AddTicks(ticks),
+            Description = "Quote \" & <tag> — ü", AdditionalData = """{"nested":[1,2]}"""
+        };
+        var bound = ExecutionOrigin.Bind(plain, new Source(origin));
+        var options = QueuedEnvelopeValidator.Json;
+        Assert.That(ExecutionOrigin.Serialize(plain), Is.EqualTo(JsonSerializer.Serialize(plain, options)));
+        var expected = JsonSerializer.SerializeToNode(bound, options)!.AsObject();
+        expected["execution"] = JsonSerializer.SerializeToNode(origin, options);
+        Assert.That(ExecutionOrigin.Serialize(bound), Is.EqualTo(expected.ToJsonString(options)));
+        Assert.That(JsonSerializer.Serialize(bound, options), Does.Not.Contain("executionId"));
     }
 
     [TestCase("bad")]
@@ -57,7 +77,7 @@ public sealed class ExecutionOriginTests
         Assert.That(AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "bad\nkey"), Is.Null);
         var source = new Source(AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "invoice", Parent)!);
         var change = Change();
-        var json = ExecutionOrigin.Serialize(ExecutionOrigin.Bind(change, source), QueuedEnvelopeValidator.Json);
+        var json = ExecutionOrigin.Serialize(ExecutionOrigin.Bind(change, source));
         var restored = QueuedEnvelopeValidator.Read(json.Replace(Parent, invalid), TransactionalOutboxSink.CurrentEnvelopeVersion);
         Assert.That(restored.Execution, Is.Null);
         Assert.That(restored.EnvelopeId, Is.EqualTo(change.EnvelopeId));

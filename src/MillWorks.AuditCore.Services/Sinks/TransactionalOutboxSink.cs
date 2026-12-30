@@ -1,5 +1,4 @@
 using MillWorks.AuditCore.Abstractions.Diagnostics;
-using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using MillWorks.AuditCore.Abstractions.Enums;
 using MillWorks.AuditCore.Abstractions.Interfaces;
@@ -32,14 +31,6 @@ internal sealed class TransactionalOutboxSink(
     /// drainer to detect version skew.
     /// </summary>
     internal const int CurrentEnvelopeVersion = 2;
-
-    /// <summary>
-    /// JSON serialization options for envelopes. Uses camelCase naming to minimize storage size.
-    /// </summary>
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
 
     /// <summary>
     /// Publishes an audit envelope by writing it to the outbox table with an idempotency key.
@@ -130,7 +121,7 @@ internal sealed class TransactionalOutboxSink(
     {
         Identity.AuditEnvelopeContent.Validate(envelope);
         _ = Identity.AuditEnvelopeContent.Fingerprint(envelope);
-        var json = ExecutionOrigin.Serialize(ExecutionOrigin.Bind(envelope, executionSource), _jsonOptions);
+        var json = ExecutionOrigin.Serialize(ExecutionOrigin.Bind(envelope, executionSource));
         Recovery.QueuedEnvelopeValidator.Read(json, CurrentEnvelopeVersion);
         return json;
     }
