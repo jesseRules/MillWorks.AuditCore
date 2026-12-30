@@ -57,7 +57,8 @@ internal sealed partial class OutboxStateStore(IServiceScopeFactory scopes, Time
             await using var scope = scopes.CreateAsyncScope();
             var db = OutboxStorage.Resolve(scope.ServiceProvider);
             await using var transaction = await db.Database.BeginTransactionAsync(
-                db.Database.IsSqlServer() ? System.Data.IsolationLevel.ReadCommitted : System.Data.IsolationLevel.Serializable, ct);
+                db.Database.IsSqlServer() && kind != ArchivedCleanupKind
+                    ? System.Data.IsolationLevel.ReadCommitted : System.Data.IsolationLevel.Serializable, ct);
             // Serialize only retries of this operation, not a GUID index gap shared with
             // unrelated operations. The transaction-owned lock releases on rollback/commit.
             if (db.Database.IsSqlServer())
