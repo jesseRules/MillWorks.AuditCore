@@ -23,7 +23,8 @@ internal sealed class OutboxStorage
     // Producer access requires its own explicit principal. No worker or migration registration.
     internal static void BindDelivery(IServiceCollection services, string sourceConnection,
         AuditInspectionTarget source, AuditInspectionTarget destination, AuditDeliveryRoute route,
-        IEnumerable<Guid> tenants, string? producerPrincipal = null)
+        IEnumerable<Guid> tenants, string? producerPrincipal = null,
+        Func<IServiceProvider, IAuditDeliveryAuthorization>? authority = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceConnection);
         ArgumentNullException.ThrowIfNull(route);
@@ -37,14 +38,16 @@ internal sealed class OutboxStorage
         if (services.Any(d => d.ServiceType == typeof(OutboxStorage) || d.ServiceType == typeof(AuditSourceDbContext)) ||
             destinations.Length != 1 || destinations[0].ImplementationType != typeof(AuditDbContext) ||
             destinations[0].Lifetime != ServiceLifetime.Scoped ||
-            services.Count(d => d.ServiceType == typeof(IAuditDeliveryAuthorization)) != 1)
+            services.Count(d => d.ServiceType == typeof(IAuditDeliveryAuthorization)) != (authority is null ? 1 : 0))
             throw new InvalidOperationException("Split delivery needs one destination and one explicit delivery authority.");
 
         var localGuard = new DeliveryTargetInterceptor(source);
         var remoteGuard = new DeliveryTargetInterceptor(destination);
         var options = new DbContextOptionsBuilder<AuditSourceDbContext>(AuditSourceDbContext.SqlServerOptions(sourceConnection))
             .AddInterceptors(localGuard).Options;
-        services.AddSingleton(new OutboxStorage(source, producerPrincipal));
+        var placement = new OutboxStorage(source, producerPrincipal);
+        if (authority is not null) services.AddScoped(authority);
+        services.AddSingleton(placement);
         services.AddScoped(_ => new AuditSourceDbContext(options));
         services.ConfigureDbContext<AuditDbContext>(builder => builder.AddInterceptors(remoteGuard));
         services.RemoveAll<IAuditBatchProcessor>();

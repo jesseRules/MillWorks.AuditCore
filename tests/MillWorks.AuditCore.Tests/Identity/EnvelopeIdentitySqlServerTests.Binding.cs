@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using MillWorks.AuditCore.Abstractions.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MillWorks.AuditCore.Abstractions.Enums;
@@ -13,6 +14,17 @@ namespace MillWorks.AuditCore.Tests.Identity;
 
 public sealed partial class EnvelopeIdentitySqlServerTests
 {
+    private sealed class AfterWrite(AuditEntityBatchWriter writer, Action completed) : IAuditEntityBatchWriter
+    {
+        public async Task<IReadOnlyList<WriteOutcome>> WriteBatchAsync(
+            IReadOnlyList<AuditEnvelope> envelopes, CancellationToken cancellationToken)
+        {
+            var result = await writer.WriteBatchAsync(envelopes, cancellationToken);
+            completed();
+            return result;
+        }
+    }
+
     [Test]
     public async Task DedicatedSourceRejectsWrongWriterAndRevokedGrantBeforeRetry()
     {
@@ -35,23 +47,26 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             };
             var tenant = envelope.GovernanceIdentity!.TenantId;
             await source.Outbox(false, [envelope], dedicated: true);
-            var currentTenant = Guid.NewGuid();
             var currentConnection = _connection;
-            var authority = new Mock<IAuditDeliveryAuthorization>(MockBehavior.Strict);
-            authority.Setup(x => x.AcquireAsync(FixtureRoute, It.IsAny<IReadOnlyList<AuditDeliveryItem>>(), default))
-                .Returns((AuditDeliveryRoute route, IReadOnlyList<AuditDeliveryItem> items, CancellationToken ct) =>
-                    items.Single().TenantId != currentTenant
-                        ? throw new AuditPublicationAuthorizationException()
-                        : new FixtureDeliveryAuthority().AcquireAsync(route, items, ct));
-
+            var writes = 0;
+            var revokeAfterWrite = false;
+            var origin = new AuditDeliveryEndpoint(FixtureRoute.SourceId, server, source._database, "dbo");
+            var target = new AuditDeliveryEndpoint(FixtureRoute.DestinationId, server, _database, "dbo");
+            using var revocation = new CancellationTokenSource();
+            AuditDeliveryGrant Grant(Guid id, CancellationToken token) => new(origin, target,
+                [(id, envelope.Kind)], DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5), token);
+            var grant = Grant(Guid.NewGuid(), revocation.Token);
             var registrations = new ServiceCollection().AddLogging()
                 .AddDbContext<AuditDbContext>(o => o.UseSqlServer(currentConnection))
                 .AddSingleton(TimeProvider.System).AddSingleton<IOutboxStateStore, OutboxStateStore>()
-                .AddScoped<IAuditEntityBatchWriter, AuditEntityBatchWriter>()
+                .AddScoped<AuditEntityBatchWriter>()
+                .AddScoped<IAuditEntityBatchWriter>(sp => new AfterWrite(sp.GetRequiredService<AuditEntityBatchWriter>(), () =>
+                {
+                    writes++;
+                    if (revokeAfterWrite) revocation.Cancel();
+                }))
                 .AddSingleton(Mock.Of<IAuditEventBatchWriter>())
-                .AddScoped(_ => authority.Object);
-            OutboxStorage.BindDelivery(registrations, source._connection, new(server, source._database, "dbo"),
-                new(server, _database, "dbo"), FixtureRoute, [tenant]);
+                .AddSplitAuditDelivery(source._connection, origin, target, [tenant], _ => grant);
             await using var provider = registrations.BuildServiceProvider();
             var state = provider.GetRequiredService<IOutboxStateStore>();
             var claim = (await state.ClaimAsync(Guid.NewGuid(), 1, TimeSpan.FromMinutes(2), default)).Claims.Single();
@@ -67,7 +82,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             Assert.That(await intended.AuditLogs.AnyAsync(), Is.False);
 
             // The writer creates fresh scopes after the processor and source have already resolved.
-            currentTenant = tenant;
+            grant = Grant(tenant, revocation.Token);
             currentConnection = other._connection;
             var rejected = (await Dispatch()).Outcomes.Single();
             Assert.That(rejected.Status, Is.EqualTo(RowStatus.RetryLater));
@@ -78,13 +93,22 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             Assert.That((await local.AuditOutbox.AsNoTracking().SingleAsync()).Status, Is.EqualTo(AuditOutboxStatus.InFlight));
 
             currentConnection = _connection;
-            Assert.That((await Dispatch()).Outcomes.Single().Status, Is.EqualTo(RowStatus.Succeeded));
+            revokeAfterWrite = true;
+            await Assert.ThrowsAsync<AuditPublicationAuthorizationException>(() => Dispatch());
+            Assert.That(await intended.AuditLogs.CountAsync(), Is.EqualTo(1));
+            var callsBeforeDenial = writes;
+            revokeAfterWrite = false;
+            await Assert.ThrowsAsync<AuditPublicationAuthorizationException>(() => Dispatch());
+            Assert.That((await local.AuditOutbox.AsNoTracking().SingleAsync()).Status, Is.EqualTo(AuditOutboxStatus.InFlight));
+            Assert.That(writes, Is.EqualTo(callsBeforeDenial));
+            using var renewed = new CancellationTokenSource();
+            grant = Grant(tenant, renewed.Token);
             Assert.That((await Dispatch()).Outcomes.Single().Status, Is.EqualTo(RowStatus.Duplicate));
             Assert.That(await intended.AuditLogs.CountAsync(x => x.EnvelopeId == envelope.EnvelopeId), Is.EqualTo(1));
             Assert.That(await intended.Set<AuditEnvelopeIdentity>().CountAsync(x => x.LogicalId == envelope.EnvelopeId), Is.EqualTo(1));
             var result = await state.ApplyAsync(Guid.NewGuid(), [new OutboxChange(claim.Id, claim.Token, AuditOutboxStatus.Completed)], default);
             Assert.That(result.Applied, Is.EqualTo(new[] { claim.Id }));
-            authority.Verify(x => x.AcquireAsync(FixtureRoute, It.IsAny<IReadOnlyList<AuditDeliveryItem>>(), default), Times.Exactly(4));
+            Assert.That(writes, Is.EqualTo(callsBeforeDenial + 1));
         }
         finally
         {
