@@ -329,6 +329,86 @@ public sealed partial class EnvelopeIdentitySqlServerTests
     }
 
     [Test]
+    public async Task ArchivedCleanupUsesDedicatedSourceAndReplaysWithoutTouchingDestination()
+    {
+        var source = new EnvelopeIdentitySqlServerTests(rcsi);
+        try
+        {
+            await source.CreateEmptyAsync();
+            await using var local = new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(source._connection));
+            await new AuditSourceSchemaRepository(local).EnsureProvisionedAsync(default);
+            var server = await local.Database.SqlQueryRaw<string>(
+                "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Value]").SingleAsync();
+            var tenant = Guid.NewGuid();
+            var registrations = new ServiceCollection().AddLogging()
+                .AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection))
+                .AddScoped<IAuditDeliveryAuthorization, FixtureDeliveryAuthority>();
+            OutboxStorage.BindDelivery(registrations, source._connection, new(server, source._database, "dbo"),
+                new(server, _database, "dbo"), FixtureRoute, [tenant]);
+            await using var provider = registrations.BuildServiceProvider();
+            await using var destination = Context();
+            var now = DateTimeOffset.UtcNow;
+            var identity = Guid.NewGuid();
+            var id = Guid.NewGuid();
+            foreach (var db in new AuditCustodyDbContext[] { local, destination })
+            {
+                db.AuditOutbox.Add(new AuditOutboxEntity
+                {
+                    Id = id, IdempotencyKey = identity, EnvelopeJson = "{}", Status = AuditOutboxStatus.Completed,
+                    CreatedAt = now.AddDays(-60), CompletedAt = now.AddDays(-59)
+                });
+                db.Add(new AuditEnvelopeIdentity
+                {
+                    Channel = "outbox", LogicalId = identity, TenantId = tenant,
+                    AcceptedAt = now.AddDays(-60), ContentVersion = 1, Fingerprint = new string('b', 64)
+                });
+                await db.SaveChangesAsync();
+            }
+
+            // Unrelated, still-verifiable operations must not block an eligible member.
+            const int active = 4096;
+            for (int i = 0; i < active; i++)
+            {
+                var operation = Guid.NewGuid();
+                var result = new OutboxOperationResult(operation, [Guid.NewGuid()], [], [], []);
+                local.AuditOutboxOperations.Add(new AuditOutboxOperation
+                {
+                    Id = operation, Kind = "complete", RequestHash = new string('A', 64),
+                    CreatedAt = now, VerifyUntil = now.AddHours(24),
+                    ResultJson = System.Text.Json.JsonSerializer.Serialize(result)
+                });
+            }
+            await local.SaveChangesAsync();
+            var run = Guid.NewGuid();
+            var permit = new Mock<IArchivedOutboxPermit>();
+            permit.SetupGet(x => x.ActorId).Returns("automated:dedicated-archive");
+            permit.SetupGet(x => x.TenantId).Returns(tenant);
+            permit.SetupGet(x => x.Members).Returns(new ArchivedOutboxMember[]
+                { new(id, AuditOutboxStatus.Completed, now.AddDays(-30), new string('B', 64)) });
+            permit.Setup(x => x.Matches(It.Is<AuditOutboxEntity>(r => r.Id == id),
+                It.Is<AuditEnvelopeIdentity>(r => r.LogicalId == identity && r.TenantId == tenant), null)).Returns(true);
+            var authority = new Mock<IArchivedOutboxAuthority>();
+            authority.Setup(x => x.AcquireAsync(run, default)).ReturnsAsync(permit.Object);
+            var cleanup = new ArchivedOutboxCleanup(provider.GetRequiredService<IServiceScopeFactory>(),
+                TimeProvider.System, authority.Object);
+            var start = Stopwatch.GetTimestamp();
+            Assert.That(await cleanup.ExecuteAsync(run, default), Is.EqualTo(1));
+            var elapsed = Stopwatch.GetElapsedTime(start);
+            start = Stopwatch.GetTimestamp();
+            Assert.That(await cleanup.ExecuteAsync(run, default), Is.EqualTo(1));
+            var replay = Stopwatch.GetElapsedTime(start);
+            Assert.That(await local.AuditOutbox.AnyAsync(), Is.False);
+            Assert.That(await local.Set<AuditEnvelopeIdentity>().AnyAsync(x => x.LogicalId == identity), Is.True);
+            Assert.That(await local.AuditOutboxOperations.CountAsync(), Is.EqualTo(active + 1));
+            Assert.That(await local.AuditOutboxOperations.AnyAsync(x => x.Id == run), Is.True);
+            Assert.That(await destination.AuditOutbox.AnyAsync(x => x.Id == id), Is.True);
+            Assert.That(await destination.AuditOutboxOperations.AnyAsync(), Is.False);
+            TestContext.Progress.WriteLine($"ARCHIVE rcsi={rcsi} active={active} cleanupMs={elapsed.TotalMilliseconds:F2} replayMs={replay.TotalMilliseconds:F2}");
+        }
+        finally { await source.DropDisposableDatabase(); }
+    }
+
+    [Test]
     public async Task DedicatedSourceTenantGrantCannotDeliverGlobalNeighbor()
     {
         var source = new EnvelopeIdentitySqlServerTests(rcsi);
