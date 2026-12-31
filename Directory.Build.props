@@ -1,7 +1,7 @@
 <Project>
     <PropertyGroup>
         <!-- Default version; synchronize any project-level Version overrides for coordinated releases. -->
-        <Version>1.16.0-dev.20</Version>
+        <Version>1.16.0-dev.21</Version>
         <AssemblyVersion>1.16.0.0</AssemblyVersion>
         <FileVersion>1.16.0.0</FileVersion>
 
@@ -19,7 +19,8 @@
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
         <PackageTags>audit;logging;compliance;security;tamper-detection;efcore;aspnetcore</PackageTags>
-        <PackageReleaseNotes>v1.16.0-dev.20 writes execution metadata directly into the existing version 2 outbox contract. No schema changes.
+        <PackageReleaseNotes>v1.16.0-dev.21 limits raw outbox seek and join hints to chunks of at most eight distinct keys. Requires a usable IdempotencyKey index. No schema change.
+v1.16.0-dev.20 writes execution metadata directly into the existing version 2 outbox contract. No schema changes.
 v1.16.0-dev.19 adds transaction-bound archived outbox cleanup with exact membership and replayable receipts. No schema changes.
 v1.16.0-dev.18 verifies loaded tenant links without duplicate reads or alert writes. No migration.
 v1.16.0-dev.17 limits unscoped split recovery to inspection and reads failure metadata without envelope payloads.
