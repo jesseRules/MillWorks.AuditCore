@@ -420,9 +420,10 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         }
     }
 
-    private async Task Immediate(AuditEnvelope envelope, IAuditExecutionContextSource? source = null)
+    private async Task Immediate(AuditEnvelope envelope, IAuditExecutionContextSource? source = null,
+        bool compact = false)
     {
-        await using var db = Context();
+        await using var db = compact ? CompactContext() : Context();
         await using var provider = new ServiceCollection().AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection)).BuildServiceProvider();
         var logger = new AuditLogger(NullLogger<AuditLogger>.Instance, Mock.Of<IAuditEventFactory>(), new AuditEventRepository(db), db,
             Mock.Of<IAuditContext>(), new PassThroughAuditFieldRedactor(),
