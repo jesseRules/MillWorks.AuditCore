@@ -22,6 +22,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             "4096" => 4096,
             _ => throw new InvalidOperationException("Expected 0 or 4096 existing receipts.")
         };
+        var plans = Environment.GetEnvironmentVariable("MW_FORENSICS_RAW_PLANS") == "1";
         var marker = prefill == 0 ? "F107_RAW" : "F107_RAW4096";
         var random = new Random(107);
         Guid NextId()
@@ -102,6 +103,15 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                         await setup.CommitAsync();
                         continue;
                     }
+                    var inspect = plans && size == 8 && round is 0 or 11;
+                    var tag = $"{prefill} {rcsi} {round} {replay} {compact}";
+                    if (inspect)
+                    {
+                        var startReads = await SessionReads(connection);
+                        var probe = await SessionReads(connection) - startReads;
+                        await InspectRawPlan(db, connection, () => sink.PublishBatchAsync(items), replay, tag);
+                        TestContext.Progress.WriteLine($"F107_PROBE {tag} {probe}");
+                    }
                     var before = await SessionReads(connection);
                     connection.StatisticsEnabled = true;
                     connection.ResetStatistics();
@@ -115,7 +125,8 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                     var trips = connection.RetrieveStatistics()["ServerRoundtrips"];
                     connection.StatisticsEnabled = false;
                     var reads = await SessionReads(connection) - before;
-                    if (round >= 0) TestContext.Progress.WriteLine(FormattableString.Invariant(
+                    if (inspect) TestContext.Progress.WriteLine($"F107_SESSION {tag} {reads} {trips}");
+                    if (!plans && round >= 0) TestContext.Progress.WriteLine(FormattableString.Invariant(
                         $"{marker} {rcsi} {round} {size} {replay} {compact} {ms:F4} {trips} {reads}"));
                 }
             }
