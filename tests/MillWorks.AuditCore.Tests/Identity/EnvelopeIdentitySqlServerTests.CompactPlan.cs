@@ -5,6 +5,13 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Data.SqlClient.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using MillWorks.AuditCore.Abstractions.Models;
+using MillWorks.AuditCore.EntityFramework.Options;
+using MillWorks.AuditCore.EntityFramework.Sinks;
+using MillWorks.AuditCore.Services.Sinks;
+using MillWorks.AuditCore.Tests.Helpers;
 
 namespace MillWorks.AuditCore.Tests.Identity;
 
@@ -16,6 +23,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
     {
         private IDisposable? _events;
+        public List<bool> Hinted { get; } = [];
         public SqlCommand? Copy { get; private set; }
 
         public void OnNext(DiagnosticListener listener)
@@ -28,7 +36,12 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         {
             if (value.Value is SqlClientCommandBefore { Command: { } cmd }
                 && ReferenceEquals(cmd.Connection, connection) && cmd.Parameters.Contains("@origins"))
+            {
+                Hinted.Add(cmd.CommandText.Contains("FORCESEEK", StringComparison.Ordinal)
+                    && cmd.CommandText.Contains("FORCE ORDER", StringComparison.Ordinal));
+                Copy?.Dispose();
                 Copy = cmd.Clone();
+            }
         }
 
         public void Stop() => _events?.Dispose();
@@ -39,6 +52,35 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             _events?.Dispose();
             Copy?.Dispose();
         }
+    }
+
+    [TestCase(8, false)]
+    [TestCase(8, true)]
+    [TestCase(9, false)]
+    [TestCase(129, false)]
+    public async Task RawAccessPathUsesDistinctChunkSize(int count, bool alias)
+    {
+        var items = Enumerable.Range(0, count).Select(_ => Event()).ToList();
+        if (alias) items.Add(items[0] with { EnvelopeId = Guid.NewGuid() });
+        var origin = new Producer(items[0].GovernanceIdentity!.TenantId,
+            AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "invoice.status", Parent)!);
+        await using var db = RawConsumer();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var accessor = new ConsumerDbContextAccessor();
+        using var binding = accessor.SetCurrent(db);
+        var writer = new AuditOutboxWriter(accessor, Options.Create(new EntityFrameworkOptions()),
+            NullLogger<AuditOutboxWriter>.Instance);
+        var sink = new TransactionalOutboxSink(writer, NullLogger<TransactionalOutboxSink>.Instance,
+            TestAuditWriteAuthorization.Instance, origin);
+        using var capture = new RawCapture((SqlConnection)db.Database.GetDbConnection());
+        using (DiagnosticListener.AllListeners.Subscribe(capture))
+            await sink.PublishBatchAsync(items);
+        capture.Stop();
+        bool[] expected = count == 129 ? [false, true] : [count == 8];
+        Assert.That(capture.Hinted, Is.EqualTo(expected));
+        await tx.CommitAsync();
+        await using var check = Context();
+        Assert.That(await check.AuditOutbox.CountAsync(), Is.EqualTo(count));
     }
 
     // Compare the same guarded command with and without access hints. Keep the
@@ -109,8 +151,15 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await prepare.RollbackAsync();
         }
         var command = capture.Copy ?? throw new InvalidOperationException("Missing guarded raw batch.");
-        await ProfileRawCommand(db, connection, command, replay, tag, drivenFirst, size);
-        await ProfileRawCommand(db, connection, command, replay, tag, !drivenFirst, size);
+        if (size <= 8)
+        {
+            await ProfileRawCommand(db, connection, command, replay, tag, drivenFirst, size);
+            await ProfileRawCommand(db, connection, command, replay, tag, !drivenFirst, size);
+        }
+        else
+        {
+            Assert.That(command.CommandText, Does.Not.Contain("FORCESEEK").And.Not.Contain("FORCE ORDER"));
+        }
         await using var transaction = await db.Database.BeginTransactionAsync();
         command.Transaction = (SqlTransaction)transaction.GetDbTransaction();
         await db.Database.ExecuteSqlRawAsync("SET STATISTICS XML ON");
