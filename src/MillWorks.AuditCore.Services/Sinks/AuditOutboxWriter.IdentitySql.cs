@@ -136,8 +136,26 @@ internal sealed partial class AuditOutboxWriter
         return inserted;
     }
 
-    private string ValidateOriginsSql() => $"""
-        DECLARE @fresh TABLE (LogicalId uniqueidentifier PRIMARY KEY, AcceptedAt datetimeoffset);
+    // Only the disposable storage experiment opts in. No runtime configuration
+    // or schema probing. The deployed EF model and migrations still use text.
+    internal bool CompactOriginIds { get; init; }
+
+    // ExecutionLinkStaging supplies canonical W3C hex or null. Decode once at
+    // the JSON boundary so both replay and insertion use identical typed values.
+    private const string CompactStage = """
+        DECLARE @links TABLE (LogicalId uniqueidentifier PRIMARY KEY, EnvelopeId uniqueidentifier,
+            EventId uniqueidentifier, ExecutionId uniqueidentifier, AttemptId uniqueidentifier,
+            OperationKey nvarchar(128), TraceId binary(16), ServerSpanId binary(8), TraceFlags tinyint);
+        INSERT @links
+        SELECT LogicalId, EnvelopeId, EventId, ExecutionId, AttemptId, OperationKey,
+               CONVERT(binary(16), TraceId, 2), CONVERT(binary(8), ServerSpanId, 2), TraceFlags
+        FROM OPENJSON(@origins) WITH (
+            LogicalId uniqueidentifier, EnvelopeId uniqueidentifier, EventId uniqueidentifier,
+            ExecutionId uniqueidentifier, AttemptId uniqueidentifier, OperationKey nvarchar(128),
+            TraceId varchar(32), ServerSpanId varchar(16), TraceFlags tinyint);
+        """;
+
+    private const string TextStage = """
         DECLARE @links TABLE (LogicalId uniqueidentifier PRIMARY KEY, EnvelopeId uniqueidentifier,
             EventId uniqueidentifier, ExecutionId uniqueidentifier, AttemptId uniqueidentifier,
             OperationKey nvarchar(128), TraceId nvarchar(32), ServerSpanId nvarchar(16), TraceFlags tinyint);
@@ -145,14 +163,28 @@ internal sealed partial class AuditOutboxWriter
             LogicalId uniqueidentifier, EnvelopeId uniqueidentifier, EventId uniqueidentifier,
             ExecutionId uniqueidentifier, AttemptId uniqueidentifier, OperationKey nvarchar(128),
             TraceId nvarchar(32), ServerSpanId nvarchar(16), TraceFlags tinyint);
+        """;
+
+    private const string CompactMismatch = """
+        OR EXISTS (SELECT s.TraceId, s.ServerSpanId, s.TraceFlags
+                   EXCEPT SELECT l.TraceId, l.ServerSpanId, l.TraceFlags)
+        """;
+
+    private const string TextMismatch = """
+        OR ISNULL(s.TraceId,N'') <> ISNULL(l.TraceId,N'')
+           OR ISNULL(s.ServerSpanId,N'') <> ISNULL(l.ServerSpanId,N'')
+           OR ISNULL(s.TraceFlags,255) <> ISNULL(l.TraceFlags,255)
+        """;
+
+    private string ValidateOriginsSql() => $"""
+        DECLARE @fresh TABLE (LogicalId uniqueidentifier PRIMARY KEY, AcceptedAt datetimeoffset);
+        {(CompactOriginIds ? CompactStage : TextStage)}
         INSERT @bad SELECT 1, l.LogicalId FROM @links l
         JOIN @input i ON i.LogicalId = l.LogicalId
         JOIN [{_schema}].[AuditExecutionLinks] s ON s.Channel = N'outbox' AND s.LogicalId = l.LogicalId
         WHERE s.TenantId <> i.TenantId OR s.ExecutionId <> l.ExecutionId OR s.AttemptId <> l.AttemptId
            OR s.OperationKey COLLATE Latin1_General_100_BIN2 <> l.OperationKey COLLATE Latin1_General_100_BIN2
-           OR ISNULL(s.TraceId,N'') <> ISNULL(l.TraceId,N'')
-           OR ISNULL(s.ServerSpanId,N'') <> ISNULL(l.ServerSpanId,N'')
-           OR ISNULL(s.TraceFlags,255) <> ISNULL(l.TraceFlags,255);
+           {(CompactOriginIds ? CompactMismatch : TextMismatch)};
         """;
 
     private string InsertOriginsSql() => $"""
