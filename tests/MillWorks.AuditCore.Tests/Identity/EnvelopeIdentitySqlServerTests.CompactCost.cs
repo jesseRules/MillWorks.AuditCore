@@ -16,6 +16,21 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         if (Environment.GetEnvironmentVariable("MW_FORENSICS_BASELINE") != "1")
             Assert.Ignore("Opt in to bounded raw transaction measurements.");
 
+        var prefill = Environment.GetEnvironmentVariable("MW_FORENSICS_RAW_PREFILL") switch
+        {
+            null or "0" => 0,
+            "4096" => 4096,
+            _ => throw new InvalidOperationException("Expected 0 or 4096 existing receipts.")
+        };
+        var marker = prefill == 0 ? "F107_RAW" : "F107_RAW4096";
+        var random = new Random(107);
+        Guid NextId()
+        {
+            var bytes = new byte[16];
+            random.NextBytes(bytes);
+            return new Guid(bytes);
+        }
+
         var text = new EnvelopeIdentitySqlServerTests(rcsi);
         var binary = new EnvelopeIdentitySqlServerTests(rcsi);
         try
@@ -38,17 +53,41 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await left.Database.OpenConnectionAsync();
             await right.Database.OpenConnectionAsync();
 
+            async Task VerifyCount(int expected)
+            {
+                foreach (var db in new[] { left, right })
+                    await db.Database.ExecuteSqlAsync($"""
+                        IF (SELECT COUNT(*) FROM audit.AuditOutbox) <> {expected}
+                           OR (SELECT COUNT(*) FROM audit.AuditEnvelopeIdentities) <> {expected}
+                           OR (SELECT COUNT(*) FROM audit.AuditExecutionLinks WHERE TraceId IS NOT NULL
+                               AND ServerSpanId IS NOT NULL AND TraceFlags=1) <> {expected}
+                            THROW 51001, 'Unexpected benchmark rows', 1;
+                        """);
+            }
+
+            // Paired 32-row batches, one origin per batch. Exclude setup from measurements.
+            for (int batch = 0; batch < prefill / 32; batch++)
+                await PublishPair(batch, 32, seed: true);
+            await VerifyCount(prefill);
+            random = new Random(107000);
             for (int round = -2; round < 12; round++)
             foreach (int size in new[] { 1, 8 })
+                await PublishPair(round, size, seed: false);
+            await VerifyCount(prefill + 126);
+
+            async Task PublishPair(int round, int size, bool seed)
             {
-                var items = Enumerable.Range(0, size).Select(_ => Event()).ToArray();
+                var items = Enumerable.Range(0, size).Select(_ => Event() with
+                {
+                    EnvelopeId = NextId(), ExplicitEventId = NextId()
+                }).ToArray();
                 var id = items[0].EnvelopeId;
-                var attempt = Guid.NewGuid();
+                var attempt = NextId();
                 var source = new Producer(items[0].GovernanceIdentity!.TenantId,
                     AuditExecutionContext.TryCreate(id, attempt, "invoice.status",
                         $"00-{id:N}-{attempt.ToString("N")[..16]}-01")!);
                 var first = ((round & 1) == 0) ^ rcsi;
-                foreach (bool replay in new[] { false, true })
+                foreach (bool replay in seed ? new[] { false } : new[] { false, true })
                 foreach (bool compact in new[] { first, !first })
                 {
                     var db = compact ? right : left;
@@ -56,6 +95,13 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                     var accessor = new ConsumerDbContextAccessor();
                     using var bound = accessor.SetCurrent(db);
                     var sink = PublicationSink(accessor, compact ? binaryPlacement : textPlacement, source, compact);
+                    if (seed)
+                    {
+                        await using var setup = await db.Database.BeginTransactionAsync();
+                        await sink.PublishBatchAsync(items);
+                        await setup.CommitAsync();
+                        continue;
+                    }
                     var before = await SessionReads(connection);
                     connection.StatisticsEnabled = true;
                     connection.ResetStatistics();
@@ -70,18 +116,9 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                     connection.StatisticsEnabled = false;
                     var reads = await SessionReads(connection) - before;
                     if (round >= 0) TestContext.Progress.WriteLine(FormattableString.Invariant(
-                        $"F107_RAW {rcsi} {round} {size} {replay} {compact} {ms:F4} {trips} {reads}"));
+                        $"{marker} {rcsi} {round} {size} {replay} {compact} {ms:F4} {trips} {reads}"));
                 }
             }
-
-            foreach (var db in new[] { left, right })
-                await db.Database.ExecuteSqlRawAsync("""
-                    IF (SELECT COUNT(*) FROM audit.AuditOutbox) <> 126
-                       OR (SELECT COUNT(*) FROM audit.AuditEnvelopeIdentities) <> 126
-                       OR (SELECT COUNT(*) FROM audit.AuditExecutionLinks WHERE TraceId IS NOT NULL
-                           AND ServerSpanId IS NOT NULL AND TraceFlags=1) <> 126
-                        THROW 51001, 'Unexpected benchmark rows', 1;
-                    """);
         }
         finally
         {

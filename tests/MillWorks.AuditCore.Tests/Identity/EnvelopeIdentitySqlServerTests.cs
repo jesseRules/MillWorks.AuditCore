@@ -424,7 +424,11 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         bool compact = false)
     {
         await using var db = compact ? CompactContext() : Context();
-        await using var provider = new ServiceCollection().AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection)).BuildServiceProvider();
+        await using var provider = new ServiceCollection().AddDbContext<AuditDbContext>(o =>
+        {
+            o.UseSqlServer(_connection);
+            if (compact) o.ReplaceService<IModelCustomizer, CompactModel>();
+        }).BuildServiceProvider();
         var logger = new AuditLogger(NullLogger<AuditLogger>.Instance, Mock.Of<IAuditEventFactory>(), new AuditEventRepository(db), db,
             Mock.Of<IAuditContext>(), new PassThroughAuditFieldRedactor(),
             securityOptions: Microsoft.Extensions.Options.Options.Create(new SecurityOptions { EnableTamperDetection = false }));

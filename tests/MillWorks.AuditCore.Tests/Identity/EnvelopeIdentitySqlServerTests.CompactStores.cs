@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using MillWorks.AuditCore.Abstractions.Enums;
 using MillWorks.AuditCore.Abstractions.Exceptions;
 using MillWorks.AuditCore.Abstractions.Models;
 using MillWorks.AuditCore.EntityFramework.Data;
@@ -91,6 +92,64 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             Assert.That(await repo.FindAsync(tenant, "outbox", id, default), Is.Null);
             Assert.That(await db.AuditEvents.CountAsync(), Is.EqualTo(1));
             Assert.That(await db.Set<AuditEnvelopeIdentity>().CountAsync(), Is.EqualTo(1));
+        }
+        finally { await fixture.DropDisposableDatabase(); }
+    }
+
+    [Test]
+    public async Task CompactDirectEntityReplayRepairsOnlyMissingProperties()
+    {
+        var fixture = new EnvelopeIdentitySqlServerTests(rcsi);
+        try
+        {
+            await fixture.CreateEmptyAsync();
+            await using (var schema = fixture.Context())
+            {
+                await schema.Database.MigrateAsync();
+                await PrepareEmptyLinks(schema, true);
+            }
+            await using var db = fixture.CompactContext();
+            var item = Event() with
+            {
+                Kind = AuditEnvelopeKind.EntityChange, ExplicitEventId = null, EventType = null,
+                EntityId = Guid.NewGuid(),
+                PropertyChanges = [new("Amount", "1", "2"), new("Status", "draft", "issued")]
+            };
+            var id = item.EnvelopeId;
+            var tenant = item.GovernanceIdentity!.TenantId;
+            var origin = AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "invoice.status", Parent)!;
+            var source = new Producer(tenant, origin);
+            var repo = new AuditExecutionLinkRepository(db, db);
+            var logs = db.AuditLogs.AsNoTracking().Where(x => x.EnvelopeId == id);
+            await fixture.Immediate(item, source, true);
+            var link = await repo.FindAsync(tenant, "entity", id, default);
+            Assert.That(link?.TraceId, Is.EqualTo(Parent[3..35]));
+            Assert.That(link!.ServerSpanId, Is.EqualTo(Parent[36..52]));
+            Assert.That(await repo.FindAsync(Guid.NewGuid(), "entity", id, default), Is.Null);
+            Assert.That(await repo.FindAsync(tenant, "event", id, default), Is.Null);
+            await fixture.Immediate(item, source, true);
+            Assert.That(await logs.CountAsync(), Is.EqualTo(2));
+
+            // Simulate partial fan-out loss in the disposable database.
+            Assert.That(await logs.Where(x => x.PropertyName == "Status").ExecuteDeleteAsync(), Is.EqualTo(1));
+            var changed = item with { PropertyChanges = [new("Amount", "1", "9"), new("Status", "draft", "issued")] };
+            var other = new Producer(tenant, AuditExecutionContext.TryCreate(origin.ExecutionId, origin.AttemptId, origin.OperationKey)!);
+            foreach (var (candidate, producer) in new[] { (changed, source), (item, other) })
+            {
+                var error = await Assert.ThrowsAsync<AuditWriteException>(() => fixture.Immediate(candidate, producer, true));
+                Assert.That(error!.InnerException, Is.TypeOf<AuditIdentityConflictException>());
+                Assert.That(await logs.CountAsync(), Is.EqualTo(1));
+            }
+            await fixture.Immediate(item, source, true);
+            var values = await logs.ToDictionaryAsync(x => x.PropertyName!, x => x.NewValue);
+            Assert.That(values["Amount"], Is.EqualTo("2"));
+            Assert.That(values["Status"], Is.EqualTo("issued"));
+            Assert.That((await repo.FindAsync(tenant, "entity", id, default))!.AcceptedAt, Is.EqualTo(link.AcceptedAt));
+            Assert.That(await repo.ExpireAsync(tenant, "entity", DateTimeOffset.MaxValue, 1, default), Is.EqualTo(1));
+            await fixture.Immediate(item, source, true);
+            Assert.That(await db.Set<AuditExecutionLinkEntity>().CountAsync(), Is.Zero);
+            Assert.That(await db.Set<AuditEnvelopeIdentity>().CountAsync(), Is.EqualTo(1));
+            Assert.That(await logs.CountAsync(), Is.EqualTo(2));
         }
         finally { await fixture.DropDisposableDatabase(); }
     }
