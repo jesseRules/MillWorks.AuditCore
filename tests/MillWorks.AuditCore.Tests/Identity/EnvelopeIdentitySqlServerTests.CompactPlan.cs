@@ -44,7 +44,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
     // Compare the same guarded command with and without access hints. Keep the
     // original parameters and transaction locks. Neither execution commits.
     private static async Task ProfileRawCommand(DbContext db, SqlConnection connection, SqlCommand captured,
-        bool replay, string tag, bool driven)
+        bool replay, string tag, bool driven, int size)
     {
         await using var command = captured.Clone();
         var sql = command.CommandText;
@@ -78,7 +78,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await using var reader = await command.ExecuteReaderAsync();
             Assert.That(await reader.ReadAsync(), Is.True);
             Assert.That(reader.GetInt32(0), Is.Zero);
-            Assert.That(reader.GetInt32(2), Is.EqualTo(replay ? 0 : 8));
+            Assert.That(reader.GetInt32(2), Is.EqualTo(replay ? 0 : size));
             Assert.That(await reader.ReadAsync(), Is.False);
             Assert.That(await reader.NextResultAsync(), Is.True);
             Assert.That(await reader.ReadAsync(), Is.True);
@@ -98,7 +98,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
     }
 
     private static async Task InspectRawPlan(DbContext db, SqlConnection connection, Func<Task> publish,
-        bool replay, string tag, bool drivenFirst)
+        bool replay, string tag, bool drivenFirst, int size)
     {
         using var capture = new RawCapture(connection);
         await using (var prepare = await db.Database.BeginTransactionAsync())
@@ -109,8 +109,8 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await prepare.RollbackAsync();
         }
         var command = capture.Copy ?? throw new InvalidOperationException("Missing guarded raw batch.");
-        await ProfileRawCommand(db, connection, command, replay, tag, drivenFirst);
-        await ProfileRawCommand(db, connection, command, replay, tag, !drivenFirst);
+        await ProfileRawCommand(db, connection, command, replay, tag, drivenFirst, size);
+        await ProfileRawCommand(db, connection, command, replay, tag, !drivenFirst, size);
         await using var transaction = await db.Database.BeginTransactionAsync();
         command.Transaction = (SqlTransaction)transaction.GetDbTransaction();
         await db.Database.ExecuteSqlRawAsync("SET STATISTICS XML ON");
@@ -126,7 +126,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                 if (reader.FieldCount == 3)
                 {
                     Assert.That(reader.GetInt32(0), Is.Zero);
-                    Assert.That(reader.GetInt32(2), Is.EqualTo(replay ? 0 : 8));
+                    Assert.That(reader.GetInt32(2), Is.EqualTo(replay ? 0 : size));
                     Assert.That(await reader.ReadAsync(), Is.False);
                     results++;
                     continue;

@@ -23,6 +23,10 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             _ => throw new InvalidOperationException("Expected 0 or 4096 existing receipts.")
         };
         var plans = Environment.GetEnvironmentVariable("MW_FORENSICS_RAW_PLANS") == "1";
+        var large = Environment.GetEnvironmentVariable("MW_FORENSICS_RAW_LARGE") == "1";
+        int[] sizes = large ? [32, 128, 129] : [1, 8];
+        var rounds = large ? 3 : 12;
+        var warmups = large ? 1 : 2;
         var marker = prefill == 0 ? "F107_RAW" : "F107_RAW4096";
         var random = new Random(107);
         Guid NextId()
@@ -44,9 +48,15 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                 await provision.EnsureProvisionedAsync(default);
                 await PrepareEmptyLinks(db, compact);
                 await provision.VerifyAsync(default);
+                if (large) await VerifySeekIndex(db);
                 return await fixture.PlacementFor(db);
             }
 
+            if (large)
+            {
+                await using var shared = Context();
+                await VerifySeekIndex(shared);
+            }
             var textPlacement = await Prepare(text, false);
             var binaryPlacement = await Prepare(binary, true);
             await using var left = text.RawConsumer();
@@ -71,10 +81,10 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                 await PublishPair(batch, 32, seed: true);
             await VerifyCount(prefill);
             random = new Random(107000);
-            for (int round = -2; round < 12; round++)
-            foreach (int size in new[] { 1, 8 })
+            for (int round = -warmups; round < rounds; round++)
+            foreach (int size in sizes)
                 await PublishPair(round, size, seed: false);
-            await VerifyCount(prefill + 126);
+            await VerifyCount(prefill + (warmups + rounds) * sizes.Sum());
 
             async Task PublishPair(int round, int size, bool seed)
             {
@@ -103,13 +113,15 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                         await setup.CommitAsync();
                         continue;
                     }
-                    var inspect = plans && size == 8 && round is 0 or 11;
+                    // Capture only single-command batches. The 129 case verifies the two-chunk transaction.
+                    var inspect = plans && (large ? size <= 128 && round == rounds - 1 : size == 8 && round is 0 or 11);
                     var tag = $"{prefill} {rcsi} {round} {replay} {compact}";
+                    if (large) tag += $" {size}";
                     if (inspect)
                     {
                         var startReads = await SessionReads(connection);
                         var probe = await SessionReads(connection) - startReads;
-                        await InspectRawPlan(db, connection, () => sink.PublishBatchAsync(items), replay, tag, compact ^ rcsi);
+                        await InspectRawPlan(db, connection, () => sink.PublishBatchAsync(items), replay, tag, compact ^ rcsi, size);
                         TestContext.Progress.WriteLine($"F107_PROBE {tag} {probe}");
                     }
                     var before = await SessionReads(connection);
@@ -126,7 +138,13 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                     connection.StatisticsEnabled = false;
                     var reads = await SessionReads(connection) - before;
                     if (inspect) TestContext.Progress.WriteLine($"F107_SESSION {tag} {reads} {trips}");
-                    if (!plans && round >= 0) TestContext.Progress.WriteLine(FormattableString.Invariant(
+                    if (large && round >= 0)
+                    {
+                        Assert.That(Convert.ToInt64(trips), Is.EqualTo(size > 128 ? 5 : 4));
+                        TestContext.Progress.WriteLine(FormattableString.Invariant(
+                            $"F107_LARGE {tag} {ms:F4} {trips} {reads}"));
+                    }
+                    if (!large && !plans && round >= 0) TestContext.Progress.WriteLine(FormattableString.Invariant(
                         $"{marker} {rcsi} {round} {size} {replay} {compact} {ms:F4} {trips} {reads}"));
                 }
             }
@@ -135,6 +153,21 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         {
             try { await binary.DropDisposableDatabase(); }
             finally { await text.DropDisposableDatabase(); }
+        }
+
+        static async Task VerifySeekIndex(DbContext db)
+        {
+            var count = await db.Database.SqlQueryRaw<int>("""
+                SELECT COUNT(*) AS [Value] FROM sys.indexes i
+                JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal=1
+                JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                WHERE i.object_id=OBJECT_ID(N'audit.AuditOutbox') AND i.type IN (1,2)
+                  AND i.is_unique=1 AND i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0
+                  AND c.name=N'IdempotencyKey' AND c.is_nullable=0 AND c.system_type_id=TYPE_ID(N'uniqueidentifier')
+                  AND NOT EXISTS (SELECT 1 FROM sys.index_columns x WHERE x.object_id=i.object_id
+                      AND x.index_id=i.index_id AND x.key_ordinal>1)
+                """).SingleAsync();
+            Assert.That(count, Is.Positive, "Expected a usable unique outbox lookup index.");
         }
 
         static async Task<long> SessionReads(SqlConnection connection)
