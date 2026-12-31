@@ -131,6 +131,24 @@ public sealed partial class EnvelopeIdentitySqlServerTests(bool rcsi)
         Assert.That(await db.Set<AuditEnvelopeIdentity>().CountAsync(), Is.Zero);
     }
 
+    [TestCase(true), TestCase(false)]
+    public async Task RawIncompletePairRejectsEntireBatch(bool missingReceipt)
+    {
+        var existing = Event();
+        await Outbox(true, [existing]);
+        await using var db = Context();
+        var receipts = db.Set<AuditEnvelopeIdentity>();
+        if (missingReceipt) await receipts.ExecuteDeleteAsync();
+        else await db.AuditOutbox.ExecuteDeleteAsync();
+
+        var error = await Assert.ThrowsAsync<AuditIdentityConflictException>(() =>
+            Outbox(true, [Event(), existing]));
+        Assert.That(error!.Unverified, Is.True);
+        Assert.That(error.LogicalIds, Is.EquivalentTo(new[] { existing.ExplicitEventId!.Value }));
+        Assert.That(await receipts.CountAsync(), Is.EqualTo(missingReceipt ? 0 : 1));
+        Assert.That(await db.AuditOutbox.CountAsync(), Is.EqualTo(missingReceipt ? 1 : 0));
+    }
+
     [Test]
     public async Task ConflictInLaterRawChunkRollsBackTheEntirePublicationCall()
     {

@@ -109,7 +109,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                     {
                         var startReads = await SessionReads(connection);
                         var probe = await SessionReads(connection) - startReads;
-                        await InspectRawPlan(db, connection, () => sink.PublishBatchAsync(items), replay, tag);
+                        await InspectRawPlan(db, connection, () => sink.PublishBatchAsync(items), replay, tag, compact ^ rcsi);
                         TestContext.Progress.WriteLine($"F107_PROBE {tag} {probe}");
                     }
                     var before = await SessionReads(connection);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Xml.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.SqlClient.Diagnostics;
 using Microsoft.EntityFrameworkCore;
@@ -40,8 +41,64 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         }
     }
 
+    // Compare the same guarded command with and without access hints. Keep the
+    // original parameters and transaction locks. Neither execution commits.
+    private static async Task ProfileRawCommand(DbContext db, SqlConnection connection, SqlCommand captured,
+        bool replay, string tag, bool driven)
+    {
+        await using var command = captured.Clone();
+        var sql = command.CommandText;
+        Assert.That(sql.Split(",FORCESEEK"), Has.Length.EqualTo(4));
+        Assert.That(sql.Split("OPTION (FORCE ORDER)"), Has.Length.EqualTo(3));
+        if (!driven) sql = sql.Replace(",FORCESEEK", "").Replace("OPTION (FORCE ORDER)", "");
+        command.CommandText = """
+            DECLARE @beforeReads bigint, @beforeCpu int, @beforeMs int;
+            SELECT @beforeReads=logical_reads, @beforeCpu=cpu_time, @beforeMs=total_elapsed_time
+            FROM sys.dm_exec_requests WHERE session_id=@@SPID;
+            SET STATISTICS IO ON;
+            """ + "\n" + sql + "\n" + """
+            SET STATISTICS IO OFF;
+            SELECT logical_reads-@beforeReads, cpu_time-@beforeCpu, total_elapsed_time-@beforeMs
+            FROM sys.dm_exec_requests WHERE session_id=@@SPID;
+            """;
+        long pages = 0, lob = 0;
+        void Observe(object sender, SqlInfoMessageEventArgs args)
+        {
+            foreach (System.Text.RegularExpressions.Match m in Regex.Matches(args.Message, @"(?<!lob )logical reads (\d+)"))
+                pages += long.Parse(m.Groups[1].Value);
+            foreach (System.Text.RegularExpressions.Match m in Regex.Matches(args.Message, @"lob logical reads (\d+)"))
+                lob += long.Parse(m.Groups[1].Value);
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync();
+        command.Transaction = (SqlTransaction)tx.GetDbTransaction();
+        connection.InfoMessage += Observe;
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync();
+            Assert.That(await reader.ReadAsync(), Is.True);
+            Assert.That(reader.GetInt32(0), Is.Zero);
+            Assert.That(reader.GetInt32(2), Is.EqualTo(replay ? 0 : 8));
+            Assert.That(await reader.ReadAsync(), Is.False);
+            Assert.That(await reader.NextResultAsync(), Is.True);
+            Assert.That(await reader.ReadAsync(), Is.True);
+            var reads = reader.GetInt64(0);
+            var cpu = reader.GetInt32(1);
+            var elapsed = reader.GetInt32(2);
+            Assert.That(await reader.NextResultAsync(), Is.False);
+            Assert.That(pages, Is.Positive);
+            TestContext.Progress.WriteLine($"F107_PROFILE {tag} {driven} {reads} {cpu} {elapsed} {pages} {lob}");
+        }
+        finally
+        {
+            connection.InfoMessage -= Observe;
+            await db.Database.ExecuteSqlRawAsync("SET STATISTICS IO OFF");
+            await tx.RollbackAsync();
+        }
+    }
+
     private static async Task InspectRawPlan(DbContext db, SqlConnection connection, Func<Task> publish,
-        bool replay, string tag)
+        bool replay, string tag, bool drivenFirst)
     {
         using var capture = new RawCapture(connection);
         await using (var prepare = await db.Database.BeginTransactionAsync())
@@ -52,6 +109,8 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await prepare.RollbackAsync();
         }
         var command = capture.Copy ?? throw new InvalidOperationException("Missing guarded raw batch.");
+        await ProfileRawCommand(db, connection, command, replay, tag, drivenFirst);
+        await ProfileRawCommand(db, connection, command, replay, tag, !drivenFirst);
         await using var transaction = await db.Database.BeginTransactionAsync();
         command.Transaction = (SqlTransaction)transaction.GetDbTransaction();
         await db.Database.ExecuteSqlRawAsync("SET STATISTICS XML ON");

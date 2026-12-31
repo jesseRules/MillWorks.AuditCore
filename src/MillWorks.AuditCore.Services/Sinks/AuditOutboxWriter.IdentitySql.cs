@@ -76,6 +76,9 @@ internal sealed partial class AuditOutboxWriter
             command.Parameters.Add(parameter);
         }
 
+        // Each input has at most 128 keys. Keep the batch on the driving side
+        // even if the plan is first compiled against an empty store. The unique
+        // idempotency index supports both guarded outbox existence probes.
         command.CommandText = $"""
             SET NOCOUNT ON;
             DECLARE @input TABLE (RowId uniqueidentifier, Json nvarchar(max), Version int,
@@ -88,14 +91,15 @@ internal sealed partial class AuditOutboxWriter
             FROM @input i
             JOIN [{_schema}].[AuditEnvelopeIdentities] r WITH (UPDLOCK,HOLDLOCK)
                 ON r.Channel = N'outbox' AND r.LogicalId = i.LogicalId
-            LEFT JOIN [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK) ON o.IdempotencyKey = i.LogicalId
+            LEFT JOIN [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK,FORCESEEK) ON o.IdempotencyKey = i.LogicalId
             WHERE r.ContentVersion <> i.ContentVersion OR o.Id IS NULL OR r.Kind <> i.Kind
                 OR (r.TenantId <> i.TenantId OR (r.TenantId IS NULL AND i.TenantId IS NOT NULL)
                     OR (r.TenantId IS NOT NULL AND i.TenantId IS NULL))
-                OR r.Fingerprint COLLATE Latin1_General_100_BIN2 <> i.Fingerprint COLLATE Latin1_General_100_BIN2;
+                OR r.Fingerprint COLLATE Latin1_General_100_BIN2 <> i.Fingerprint COLLATE Latin1_General_100_BIN2
+            OPTION (FORCE ORDER);
             INSERT INTO @bad
             SELECT 2, i.LogicalId FROM @input i
-            JOIN [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK) ON o.IdempotencyKey = i.LogicalId
+            JOIN [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK,FORCESEEK) ON o.IdempotencyKey = i.LogicalId
             WHERE NOT EXISTS (SELECT 1 FROM [{_schema}].[AuditEnvelopeIdentities] r WITH (UPDLOCK,HOLDLOCK)
                 WHERE r.Channel = N'outbox' AND r.LogicalId = i.LogicalId);
             {(origins == null ? "" : ValidateOriginsSql())}
@@ -114,7 +118,7 @@ internal sealed partial class AuditOutboxWriter
                 INSERT INTO [{_schema}].[AuditOutbox]
                     (Id, EnvelopeJson, EnvelopeVersion, Status, CreatedAt, AttemptCount, IdempotencyKey)
                 SELECT RowId, Json, Version, 0, SYSDATETIMEOFFSET(), 0, LogicalId FROM @input i
-                WHERE NOT EXISTS (SELECT 1 FROM [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK)
+                WHERE NOT EXISTS (SELECT 1 FROM [{_schema}].[AuditOutbox] o WITH (UPDLOCK,HOLDLOCK,FORCESEEK)
                     WHERE o.IdempotencyKey = i.LogicalId);
                 SELECT 0 AS Status, CAST(NULL AS uniqueidentifier) AS LogicalId, @@ROWCOUNT AS Inserted;
             END
@@ -184,7 +188,8 @@ internal sealed partial class AuditOutboxWriter
         JOIN [{_schema}].[AuditExecutionLinks] s ON s.Channel = N'outbox' AND s.LogicalId = l.LogicalId
         WHERE s.TenantId <> i.TenantId OR s.ExecutionId <> l.ExecutionId OR s.AttemptId <> l.AttemptId
            OR s.OperationKey COLLATE Latin1_General_100_BIN2 <> l.OperationKey COLLATE Latin1_General_100_BIN2
-           {(CompactOriginIds ? CompactMismatch : TextMismatch)};
+           {(CompactOriginIds ? CompactMismatch : TextMismatch)}
+        OPTION (FORCE ORDER);
         """;
 
     private string InsertOriginsSql() => $"""
