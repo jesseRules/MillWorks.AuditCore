@@ -43,8 +43,25 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         var origin = AuditExecutionContext.TryCreate(Guid.NewGuid(), Guid.NewGuid(), "invoice.status")!;
         await Outbox(false, events, source: new Producer(tenant, origin));
         await using var local = Context();
-        await using var services = new ServiceCollection().AddDbContext<AuditDbContext>(o => o.UseSqlServer(_connection))
+        await local.Database.ExecuteSqlRawAsync("""
+            CREATE USER source_claim WITHOUT LOGIN;
+            GRANT SELECT ON audit.AuditOutbox TO source_claim;
+            GRANT UPDATE ON OBJECT::audit.AuditOutbox
+                (Status, LeaseOwner, LeaseExpiresAt, CompletedAt, NextRetryAt, AttemptCount,
+                 LastError, FailureCycleId, ResolutionId) TO source_claim;
+            GRANT SELECT ON audit.AuditEnvelopeIdentities TO source_claim;
+            GRANT SELECT, INSERT ON audit.AuditOutboxOperations TO source_claim;
+            """);
+        var server = await local.Database.SqlQueryRaw<string>(
+            "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Value]").SingleAsync();
+        var sourceConnection = new SqlConnectionStringBuilder(_connection) { Pooling = false };
+        await using var services = new ServiceCollection().AddDbContext<AuditDbContext>(o => o
+            .UseSqlServer(sourceConnection.ConnectionString)
+            .AddInterceptors(new DeliverySession(source: true),
+                new DeliveryTargetInterceptor(new AuditInspectionTarget(server, _database, "source_claim"))))
             .BuildServiceProvider();
+        await using var readScope = services.CreateAsyncScope();
+        var evidence = new DeliveryEvidenceRepository(readScope.ServiceProvider.GetRequiredService<AuditDbContext>());
         var state = new OutboxStateStore(services.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System);
         var claims = (await state.ClaimAsync(Guid.NewGuid(), 4, TimeSpan.FromMinutes(2), default)).Claims;
         Assert.That(claims, Has.Length.EqualTo(4));
@@ -89,7 +106,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
 
             // The conflict control deliberately probes the underlying destination ledger.
             IAuditBatchProcessor delivery = expected == RowStatus.Failed ? processor :
-                new SplitDeliveryProcessor(new DeliveryEvidenceRepository(local), processor, [tenant], FixtureRoute, new FixtureDeliveryAuthority());
+                new SplitDeliveryProcessor(evidence, processor, [tenant], FixtureRoute, new FixtureDeliveryAuthority());
             var started = Stopwatch.GetTimestamp();
             var result = await delivery.ProcessBatchAsync(input, default);
             var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -140,8 +157,24 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             };
             await Deliver([foreign], RowStatus.Failed);
             Assert.That(await local.AuditOutbox.AnyAsync(x => x.CompletedAt != null), Is.False);
-            var applied = await state.ApplyAsync(Guid.NewGuid(), claims.Select(x =>
-                new OutboxChange(x.Id, x.Token, AuditOutboxStatus.Completed)).ToArray(), default);
+            var operation = Guid.NewGuid();
+            var changes = claims.Select(x => new OutboxChange(x.Id, x.Token, AuditOutboxStatus.Completed)).ToArray();
+            Task<OutboxOperationResult> Acknowledge() => state.ApplyAsync(operation, changes, default);
+            // Destination already committed. Losing source receipt authority must roll back
+            // every local completion, leaving the same operation and leases retryable.
+            await local.Database.ExecuteSqlRawAsync("REVOKE INSERT ON audit.AuditOutboxOperations FROM source_claim");
+            var deniedAck = await Assert.ThrowsAsync<DbUpdateException>(() => Acknowledge());
+            Assert.That((deniedAck!.GetBaseException() as SqlException)?.Number, Is.EqualTo(229));
+            Assert.That(await local.AuditOutboxOperations.AnyAsync(x => x.Id == operation), Is.False);
+            var pending = await local.AuditOutbox.AsNoTracking().Where(x => x.Status == AuditOutboxStatus.InFlight &&
+                x.CompletedAt == null).Select(x => new { x.Id, x.LeaseOwner }).ToListAsync();
+            Assert.That(pending.Select(x => (x.Id, x.LeaseOwner)), Is.EquivalentTo(claims.Select(x => (x.Id, x.Token))));
+            Assert.That((await comparison.CompareAsync(tenant, ids, default)).Values,
+                Is.All.EqualTo(CustodyFinding.AwaitingAcknowledgement));
+            await local.Database.ExecuteSqlRawAsync("GRANT INSERT ON audit.AuditOutboxOperations TO source_claim");
+            var applied = await Acknowledge();
+            Assert.That((await Acknowledge()).Applied, Is.EquivalentTo(applied.Applied));
+            Assert.That(await local.AuditOutboxOperations.CountAsync(x => x.Id == operation), Is.EqualTo(1));
             Assert.That(applied.Applied, Is.EquivalentTo(claims.Select(x => x.Id)));
             Assert.That((await comparison.CompareAsync(tenant, ids, default)).Values, Is.All.EqualTo(CustodyFinding.Matched));
             Assert.That(await local.AuditEvents.AnyAsync(), Is.False);

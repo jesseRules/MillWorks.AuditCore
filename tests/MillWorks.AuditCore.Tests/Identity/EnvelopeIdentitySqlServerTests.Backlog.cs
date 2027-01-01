@@ -4,6 +4,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MillWorks.AuditCore.Abstractions.Enums;
@@ -100,6 +101,18 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await source.CreateEmptyAsync();
             await using var local = new AuditSourceDbContext(AuditSourceDbContext.SqlServerOptions(source._connection));
             await new AuditSourceSchemaRepository(local).EnsureProvisionedAsync(ct);
+            // Grant the state store exactly the queue transitions used by Claim and Apply.
+            // The delivery identity must not stage payloads or repair receipts.
+            await local.Database.ExecuteSqlRawAsync("""
+                CREATE USER source_claim WITHOUT LOGIN;
+                GRANT SELECT ON audit.AuditOutbox TO source_claim;
+                GRANT UPDATE ON OBJECT::audit.AuditOutbox
+                    (Status, LeaseOwner, LeaseExpiresAt, CompletedAt, NextRetryAt, AttemptCount,
+                     LastError, FailureCycleId, ResolutionId, FailureTenantId) TO source_claim;
+                GRANT SELECT ON audit.AuditEnvelopeIdentities TO source_claim;
+                GRANT SELECT, INSERT ON audit.AuditOutboxOperations TO source_claim;
+                GRANT INSERT ON audit.AuditOutboxFailureHandoffs TO source_claim;
+                """, ct);
             await using var destination = Context();
             await destination.Database.ExecuteSqlRawAsync("""
                 CREATE USER entity_delivery WITHOUT LOGIN;
@@ -108,7 +121,7 @@ public sealed partial class EnvelopeIdentitySqlServerTests
                 """, ct);
             var server = await local.Database.SqlQueryRaw<string>(
                 "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS [Value]").SingleAsync(ct);
-            var origin = new AuditDeliveryEndpoint(FixtureRoute.SourceId, server, source._database, "dbo");
+            var origin = new AuditDeliveryEndpoint(FixtureRoute.SourceId, server, source._database, "source_claim");
             var target = new AuditDeliveryEndpoint(FixtureRoute.DestinationId, server, _database, "entity_delivery");
             var connection = new SqlConnectionStringBuilder(_connection) { Pooling = false };
             var rows = Enumerable.Range(0, 261).Select(_ => Event() with
@@ -119,13 +132,20 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             rows[6] = rows[6] with { GovernanceIdentity = new(Guid.NewGuid()) };
             var grant = new AuditDeliveryGrant(origin, target, [(tenant, AuditEnvelopeKind.EntityChange)],
                 DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5), ct);
+            var sourceConnection = new SqlConnectionStringBuilder(source._connection) { Pooling = false };
+            // Adopting a database user without a login is fixture-only. Preserve the delivery
+            // target guard on every command and the actual grant, processor and state store.
+            var restrictedOptions = new DbContextOptionsBuilder<AuditSourceDbContext>(
+                    AuditSourceDbContext.SqlServerOptions(sourceConnection.ConnectionString))
+                .AddInterceptors(new DeliverySession(source: true), new DeliveryTargetInterceptor(origin.Target)).Options;
             await using var services = new ServiceCollection().AddLogging()
                 .AddDbContext<AuditDbContext>(o => o.UseSqlServer(connection.ConnectionString)
                     .AddInterceptors(new DeliverySession(source: false)))
                 .AddSingleton(TimeProvider.System).AddSingleton<IOutboxStateStore, OutboxStateStore>()
                 .AddScoped<IAuditEntityBatchWriter, AuditEntityBatchWriter>()
                 .AddSingleton(Mock.Of<IAuditEventBatchWriter>())
-                .AddSplitAuditDelivery(source._connection, origin, target, [tenant], _ => grant)
+                .AddSplitAuditDelivery(sourceConnection.ConnectionString, origin, target, [tenant], _ => grant)
+                .Replace(ServiceDescriptor.Scoped<AuditSourceDbContext>(_ => new AuditSourceDbContext(restrictedOptions)))
                 .BuildServiceProvider();
             using var observer = new AuditOutboxQueueObserver();
             using var drainer = new AuditOutboxDrainer(services.GetRequiredService<IServiceScopeFactory>(),
@@ -146,6 +166,19 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             await source.Outbox(false, rows[..4], dedicated: true);
             await using (var scope = services.CreateAsyncScope())
             {
+                var sourceReader = scope.ServiceProvider.GetRequiredService<AuditSourceDbContext>();
+                var permissions = await sourceReader.Database.SqlQueryRaw<int>("""
+                    SELECT HAS_PERMS_BY_NAME('audit.AuditOutbox','OBJECT','UPDATE','EnvelopeJson','COLUMN') AS [Value]
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditOutbox','OBJECT','UPDATE','IdempotencyKey','COLUMN')
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditOutbox','OBJECT','DELETE')
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditOutbox','OBJECT','INSERT')
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditEnvelopeIdentities','OBJECT','INSERT')
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditEnvelopeIdentities','OBJECT','UPDATE')
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditOutboxOperations','OBJECT','DELETE')
+                    UNION ALL SELECT HAS_PERMS_BY_NAME('audit.AuditOutboxFailureHandoffs','OBJECT','UPDATE')
+                    """).ToListAsync(ct);
+                Assert.That(permissions, Has.Count.EqualTo(8));
+                Assert.That(permissions, Is.All.Zero);
                 var restricted = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
                 var denied = await Assert.ThrowsAsync<SqlException>(() => restricted.AuditLogs.AnyAsync(ct));
                 Assert.That(denied!.Number, Is.EqualTo(229));
