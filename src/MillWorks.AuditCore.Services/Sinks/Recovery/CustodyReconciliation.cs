@@ -30,7 +30,8 @@ internal sealed partial class CustodyReconciliation(CustodyEvidenceRepository ev
             {
                 stored = QueuedEnvelopeValidator.Read(row.Payload, row.EnvelopeVersion, out var fingerprint);
                 if (stored.Kind != row.Kind || AuditIdentityLedger.LogicalId(stored) != row.Key ||
-                    stored.GovernanceIdentity?.TenantId != tenant || fingerprint != row.Fingerprint)
+                    stored.GovernanceIdentity?.TenantId != tenant || fingerprint != row.Fingerprint ||
+                    (row.Link is { } link && !MatchesOrigin(stored, link)))
                 {
                     findings[row.Key] = CustodyFinding.Conflict;
                     continue;
@@ -68,10 +69,24 @@ internal sealed partial class CustodyReconciliation(CustodyEvidenceRepository ev
         }
         return findings;
     }
+
+    // Retention may remove a link. A surviving link must describe the original queued
+    // envelope, even when a later idempotent replay supplied a new envelope ID.
+    private static bool MatchesOrigin(AuditEnvelope stored, AuditExecutionLinkEntity link)
+    {
+        if (stored.Execution is null) return false;
+        var expected = ExecutionLinkStaging.Create("outbox", stored, link.AcceptedAt);
+        return link.Channel == expected.Channel && link.TenantId == expected.TenantId &&
+            link.LogicalId == expected.LogicalId && link.EnvelopeId == expected.EnvelopeId &&
+            link.EventId == expected.EventId && link.ExecutionId == expected.ExecutionId &&
+            link.AttemptId == expected.AttemptId && link.OperationKey == expected.OperationKey &&
+            link.TraceId == expected.TraceId && link.ServerSpanId == expected.ServerSpanId &&
+            link.TraceFlags == expected.TraceFlags;
+    }
 }
 
 internal sealed record SourceReceipt(Guid Key, AuditEnvelopeKind Kind, int Version, string Fingerprint,
-    AuditOutboxStatus Status, string Payload, int EnvelopeVersion)
+    AuditOutboxStatus Status, string Payload, int EnvelopeVersion, AuditExecutionLinkEntity? Link)
 {
     public override string ToString() => nameof(SourceReceipt);
 }
@@ -86,9 +101,13 @@ internal sealed partial class CustodyEvidenceRepository(AuditCustodyDbContext so
     internal Task<List<SourceReceipt>> SourceAsync(Guid tenant, Guid[] keys, CancellationToken ct) =>
         (from receipt in source.Set<AuditEnvelopeIdentity>().AsNoTracking()
          join row in source.AuditOutbox.AsNoTracking() on receipt.LogicalId equals row.IdempotencyKey
+         join candidate in source.Set<AuditExecutionLinkEntity>().AsNoTracking()
+             .Where(x => x.TenantId == tenant && x.Channel == "outbox")
+             on receipt.LogicalId equals candidate.LogicalId into retained
+         from link in retained.DefaultIfEmpty()
          where receipt.Channel == "outbox" && receipt.TenantId == tenant && keys.Contains(receipt.LogicalId)
          select new SourceReceipt(receipt.LogicalId, receipt.Kind, receipt.ContentVersion, receipt.Fingerprint,
-             row.Status, row.EnvelopeJson, row.EnvelopeVersion)).ToListAsync(ct);
+             row.Status, row.EnvelopeJson, row.EnvelopeVersion, link)).ToListAsync(ct);
 
     internal async Task<Dictionary<Guid, DestinationReceipt>> DestinationAsync(Guid tenant,
         List<SourceReceipt> rows, CancellationToken ct)

@@ -69,11 +69,30 @@ public sealed partial class EnvelopeIdentitySqlServerTests
             Assert.That(persisted.EnvelopeId, Is.EqualTo(original.EnvelopeId));
             Assert.That(receipts[key].Fingerprint, Is.EqualTo(AuditEnvelopeContent.Fingerprint(original)));
         }
+        var comparison = new CustodyReconciliation(new CustodyEvidenceRepository(db, db));
+        Guid[] keys = [first.ExplicitEventId.Value, change.EnvelopeId];
+        Assert.That((await comparison.CompareAsync(tenant, keys, default)).Values,
+            Is.All.EqualTo(CustodyFinding.PendingWithoutReceipt));
+        Assert.That((await comparison.CompareAsync(Guid.NewGuid(), keys, default)).Values,
+            Is.All.EqualTo(CustodyFinding.Unverified));
+        await using (var fault = await db.Database.BeginTransactionAsync())
+        {
+            // Synthetic faults on the disposable fixture only. Neither changes the semantic fingerprint.
+            await links.Where(x => x.LogicalId == keys[0])
+                .ExecuteUpdateAsync(x => x.SetProperty(l => l.OperationKey, "invoice.other"));
+            await links.Where(x => x.LogicalId == keys[1])
+                .ExecuteUpdateAsync(x => x.SetProperty(l => l.ServerSpanId, "1122334455667799"));
+            Assert.That((await comparison.CompareAsync(tenant, keys, default)).Values,
+                Is.All.EqualTo(CustodyFinding.Conflict));
+            await fault.RollbackAsync();
+        }
         var cutoff = DateTimeOffset.UtcNow.AddMinutes(1);
         Assert.That(await repo.ExpireAsync(Guid.NewGuid(), "outbox", cutoff, 1, default), Is.Zero);
         Assert.That(await repo.ExpireAsync(tenant, "outbox", cutoff, 1, default), Is.EqualTo(1));
         await Outbox(raw, [first, change], source: source);
         Assert.That(await links.CountAsync(), Is.EqualTo(1));
+        Assert.That((await comparison.CompareAsync(tenant, keys, default)).Values,
+            Is.All.EqualTo(CustodyFinding.PendingWithoutReceipt));
         Assert.That(await db.Set<AuditEnvelopeIdentity>().CountAsync(), Is.EqualTo(2));
     }
 
