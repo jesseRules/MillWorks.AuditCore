@@ -144,6 +144,28 @@ public sealed partial class EnvelopeIdentitySqlServerTests
         Assert.That(await db.AuditLogs.CountAsync(x => x.EnvelopeId == change.EnvelopeId), Is.EqualTo(1));
         Assert.That((await db.Set<AuditExecutionLinkEntity>().SingleAsync()).Channel, Is.EqualTo("outbox"));
         Assert.That(await db.Set<AuditEnvelopeIdentity>().CountAsync(), Is.EqualTo(2));
+
+        var comparison = new CustodyReconciliation(new CustodyEvidenceRepository(db, db));
+        async Task<CustodyFinding> InspectAsync() =>
+            (await comparison.CompareAsync(tenant, [change.EnvelopeId], default))[change.EnvelopeId];
+        Assert.That(await InspectAsync(), Is.EqualTo(CustodyFinding.AwaitingAcknowledgement));
+
+        // The destination has the effect, but the retained link no longer agrees
+        // with the source if only operational metadata is removed.
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(row.EnvelopeJson)!.AsObject();
+        Assert.That(payload.Remove("execution"), Is.True);
+        var stripped = payload.ToJsonString();
+        var parsed = QueuedEnvelopeValidator.Read(stripped, row.EnvelopeVersion, out var fingerprint);
+        Assert.That(parsed.Execution, Is.Null);
+        Assert.That(fingerprint, Is.EqualTo(AuditEnvelopeContent.Fingerprint(change)));
+        await using (var fault = await db.Database.BeginTransactionAsync())
+        {
+            Assert.That(await db.AuditOutbox.Where(x => x.Id == row.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(r => r.EnvelopeJson, stripped)), Is.EqualTo(1));
+            Assert.That(await InspectAsync(), Is.EqualTo(CustodyFinding.Conflict));
+            await fault.RollbackAsync();
+        }
+        Assert.That(await InspectAsync(), Is.EqualTo(CustodyFinding.AwaitingAcknowledgement));
     }
 
     [Test]
